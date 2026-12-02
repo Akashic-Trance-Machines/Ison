@@ -166,10 +166,11 @@ struct KnobFace: View {
 /// Rounded "blob" grouping, as in the sketch.
 struct Pod<Content: View>: View {
     var padding: CGFloat = 12
+    var spacing: CGFloat = 16
     @ViewBuilder var content: Content
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) { content }
+        HStack(alignment: .center, spacing: spacing) { content }
             .padding(.horizontal, padding + 4)
             .padding(.vertical, padding - 2)
             .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.panel))

@@ -42,17 +42,17 @@ struct DisplayView: View {
         // ---- header ------------------------------------------------------
         let key = m.effective(PID.key), scale = m.effective(PID.scale)
         let title = Names.idx(Names.notes, key) + "  " + Names.idx(Names.scales, scale).uppercased()
-        ctx.draw(text(title, 19, Theme.text, weight: .heavy), at: CGPoint(x: W / 2, y: 22), anchor: .center)
+        ctx.draw(text(title, 19, Theme.text, weight: .heavy), at: CGPoint(x: W / 2, y: 20), anchor: .center)
 
         let ca = m.effective(VA.chord), cb = m.effective(VB.chord)
         ctx.draw(text("A  " + Names.idx(Names.chords, ca), 9, Theme.a, weight: .bold),
-                 at: CGPoint(x: pad, y: 44), anchor: .leading)
+                 at: CGPoint(x: pad, y: 40), anchor: .leading)
         ctx.draw(text(Names.chordNotes(key: key, scale: scale, chord: ca), 9, Theme.a.opacity(0.7), mono: true),
-                 at: CGPoint(x: pad, y: 56), anchor: .leading)
+                 at: CGPoint(x: pad, y: 51), anchor: .leading)
         ctx.draw(text(Names.idx(Names.chords, cb) + "  B", 9, Theme.b, weight: .bold),
-                 at: CGPoint(x: W - pad, y: 44), anchor: .trailing)
+                 at: CGPoint(x: W - pad, y: 40), anchor: .trailing)
         ctx.draw(text(Names.chordNotes(key: key, scale: scale, chord: cb), 9, Theme.b.opacity(0.7), mono: true),
-                 at: CGPoint(x: W - pad, y: 56), anchor: .trailing)
+                 at: CGPoint(x: W - pad, y: 51), anchor: .trailing)
 
         // meter
         let peak = drone_get_peak(dsp)
@@ -69,7 +69,7 @@ struct DisplayView: View {
         }
 
         // ---- note strip --------------------------------------------------
-        let ns = CGRect(x: pad, y: 66, width: inner, height: 34)
+        let ns = CGRect(x: pad, y: 60, width: inner, height: 28)
         frame(&ctx, ns)
         let lowMidi: Float = 24, highMidi: Float = 96
         func nx(_ midi: Float) -> CGFloat { ns.minX + 4 + CGFloat((midi - lowMidi) / (highMidi - lowMidi)) * (ns.width - 8) }
@@ -108,7 +108,7 @@ struct DisplayView: View {
         }
 
         // ---- wavetables --------------------------------------------------
-        let wy: CGFloat = 108, wh: CGFloat = 62, gap: CGFloat = 8
+        let wy: CGFloat = 94, wh: CGFloat = 56, gap: CGFloat = 8
         let ww = (inner - gap) / 2
         var wave = [Float](repeating: 0, count: 120)
         for v in 0..<2 {
@@ -136,7 +136,7 @@ struct DisplayView: View {
         }
 
         // ---- formant curve of voice B over its overtones ----------------
-        let fr = CGRect(x: pad, y: 178, width: inner, height: 84)
+        let fr = CGRect(x: pad, y: 156, width: inner, height: 80)
         frame(&ctx, fr)
         let vowelOn = m.effective(VB.vowelOn) > 0.5
         var fhz = [Float](repeating: 0, count: 5), famp = fhz, fq = fhz
@@ -203,7 +203,7 @@ struct DisplayView: View {
                  at: CGPoint(x: fr.minX + 6, y: fr.minY + 8), anchor: .leading)
 
         // ---- vowel morph -------------------------------------------------
-        let vr = CGRect(x: pad, y: 270, width: inner, height: 44)
+        let vr = CGRect(x: pad, y: 244, width: inner, height: 44)
         frame(&ctx, vr)
         let v1 = m.effective(VB.vowel1), v2 = m.effective(VB.vowel2), mix = m.effective(VB.vmix)
         let box: CGFloat = 32
