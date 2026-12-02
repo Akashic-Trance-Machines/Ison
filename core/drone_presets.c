@@ -1,7 +1,11 @@
 // Factory presets, shared by the macOS app and the FM-1 firmware.
 #include "dronedsp.h"
 
+#ifdef DRONE_NO_LIBC
+void *memset(void *d, int c, __SIZE_TYPE__ n);
+#else
 #include <string.h>
+#endif
 
 #define A(x) (DP_VOICE_BASE + (x))
 #define B(x) (DP_VOICE_BASE + DV_COUNT + (x))

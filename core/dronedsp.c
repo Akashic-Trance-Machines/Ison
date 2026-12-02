@@ -14,7 +14,12 @@
 
 #include "dronedsp.h"
 
+#ifdef DRONE_NO_LIBC // (the FM-1: no libc headers; the BSP has memset / memcpy)
+void *memset(void *d, int c, __SIZE_TYPE__ n);
+void *memcpy(void *d, const void *s, __SIZE_TYPE__ n);
+#else
 #include <string.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // Maths
@@ -47,7 +52,23 @@
 #define D_FABS fabsf
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(DRONE_SINGLE_CORE)
+// One core (the FM-1: the audio interrupt and the main loop): a volatile access with a compiler barrier
+// keeps the wavetable writes before the state that publishes them; no atomics library needed.
+static inline int st_load(const int *p)
+{
+    int v = *(const volatile int *)p;
+    __asm__ volatile("" ::: "memory");
+    return v;
+}
+static inline void st_store(int *p, int v)
+{
+    __asm__ volatile("" ::: "memory");
+    *(volatile int *)p = v;
+}
+#define ST_LOAD(p) st_load(p)
+#define ST_STORE(p, v) st_store((p), (v))
+#elif defined(__GNUC__) || defined(__clang__)
 #define ST_LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #define ST_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
 #else

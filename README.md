@@ -36,15 +36,21 @@ This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
 
 ## FM-1 firmware
 
+![The FM-1 screens in the host simulator](fm1/docs/screens.png)
+
 ### Build
 
-Run these from `fm1-base/`. The device build uses JieLi's toolchain, which runs in Docker on macOS (see fm1-base's README).
+Run these from `fm1-base/`. The device build uses JieLi's toolchain, which runs in Docker on macOS (see fm1-base's README). Fetch it first. Every download is checked against fm1-base's `tools/toolchain.lock` and lands in `fm1-base/.toolchain`.
 
 ```bash
-python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/DRONESYNTH_host
-python3 tools/build.py ../fm1               # the firmware package: fm1/build/DRONESYNTH.fwsc
-python3 tools/fm1_install.py ../fm1/build/DRONESYNTH.fwsc
+sh tools/setup_toolchain.sh --only jieli,ac79-sdk
+python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/dronesynth_host
+../fm1/build/host/dronesynth_host ../fm1/tests/screens.txt ../fm1/build/host   # every page, with checks and screenshots
+python3 tools/build.py ../fm1               # the firmware package: fm1/build/dronesynth.fwsc
+python3 tools/fm1_install.py ../fm1/build/dronesynth.fwsc
 ```
+
+The last build used 139 of 581 KB of flash, 35 of 96 KB of `.data`/`.bss`, and 311 of 336 KB of the RAM pool.
 
 M-VAVE's own firmware can be put back the same way, with fm1-base's web installer or `fm1_install.py`.
 
