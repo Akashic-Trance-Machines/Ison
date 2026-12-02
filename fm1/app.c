@@ -1,0 +1,1684 @@
+/* Drone Synth for the M-VAVE FM-1.
+ *
+ * The same two-voice drone engine as the macOS app (../core: voice A a continuous swarm, voice B a choir through a
+ * vowel filter), with a screen in the spirit of Shrub: a header with the section's name and an output meter, a row
+ * of pills, a picture of what is being edited, and four knobs under it that KNOB 1-4 turn.
+ *
+ * Panel:
+ *   HOME        key, scale, preset and the notes both swarms play; knobs CHORD A, CHORD B, VOWEL MIX, REVERB
+ *   EDIT        VOICE A, again VOICE B; SELECT steps the pages (PITCH, OSC, FILTER; B: VOWEL, VOICE too)
+ *   ENV         straight to voice B's VOWEL page
+ *   LFO         the LFO; hold LFO and turn a knob anywhere: how far the LFO moves that knob
+ *   FX          chorus A / B, reverb, decay
+ *   SEL         key, scale, tuning, just intonation
+ *   GLO         the global list (SELECT a row, any knob changes it)
+ *   SAVE        to a user slot: SELECT/K1 slot, K2 cursor, K3 letter, SAVE again
+ *   PLAY        drone on / off          ARP   vowel filter on / off       OCT- / OCT+   both voices an octave
+ *   ALGORITHM   the part's type: a voice's WAVE, the LFO's shape, the scale; KEY on HOME
+ *   PRESETS     browse the factory and user presets (loads when the knob rests)
+ *   keys        the key of the drone (the note's pitch class); lit: the chord's notes, dim: the scale
+ *   MASTER      volume
+ *
+ * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in
+ * scope. The DSP core is its own unit (dsp.c, -O2). */
+#include "fastmath.h"
+#include "dronedsp.h"
+
+#define SR_FM1 44117.647f                /* the FM-1's real rate: 24 MHz / 544 */
+#define DSP_MEM (236u * 1024u)
+
+static uint8_t dsp_mem[DSP_MEM] PLAT_POOL __attribute__((aligned(8)));
+static DroneEngine *eng;
+static volatile int eng_ready;
+static float bufL[APP_BLOCK], bufR[APP_BLOCK];
+static float gain_now;
+
+#define VA(x) (DP_VOICE_BASE + (x))
+#define VB(x) (DP_VOICE_BASE + DV_COUNT + (x))
+#define NUSER 8
+#define NAME_LEN 16
+
+/* ------------------------------------------------------------------ names --- */
+static const char *const NOTE_N[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+static const char *const SCALE_N[DRONE_NUM_SCALES] = {"MAJOR", "MINOR", "DORIAN", "PHRYGIAN", "LYDIAN",
+                                                      "MIXOLYDIAN", "HARM MINOR", "BHAIRAV", "HIJAZ", "TODI"};
+static const char *const CHORD_N[DRONE_NUM_CHORDS] = {"UNISON", "OCTAVE", "FIFTH", "FIFTH+8VA", "TRIAD",
+                                                      "SUS2", "SUS4", "SIXTH", "SEVENTH", "7SUS4", "ADD9",
+                                                      "NINTH", "QUARTAL"};
+static const char *const WAVE_N[DRONE_NUM_WAVES] = {"CLASSIC", "ORGAN", "VOX", "REED", "GLASS"};
+static const char *const VOWEL_N[DRONE_NUM_VOWELS] = {"A", "E", "I", "O", "U", "EU", "UU", "AW", "M"};
+static const char *const LFO_N[DRONE_NUM_LFO_SHAPES] = {"SINE", "BREATH", "SHRUTI", "RANDOM"};
+
+/* ------------------------------------------------------------------ text --- */
+static void tcat(char *d, const char *s)
+{
+    while (*d)
+        d++;
+    while (*s)
+        *d++ = *s++;
+    *d = 0;
+}
+
+static void tcpy(char *d, const char *s, uint32_t max)
+{
+    uint32_t i;
+    for (i = 0; i + 1 < max && s[i]; i++)
+        d[i] = s[i];
+    d[i] = 0;
+}
+
+static void tint(int32_t v, char *b)
+{
+    char t[12];
+    int n = 0;
+    uint32_t u = (uint32_t)(v < 0 ? -v : v);
+    do
+        t[n++] = (char)('0' + u % 10u);
+    while ((u /= 10u) && n < 11);
+    if (v < 0)
+        *b++ = '-';
+    while (n)
+        *b++ = t[--n];
+    *b = 0;
+}
+
+static void tfix(float v, int dec, char *b)      /* v with dec decimals (0..2) */
+{
+    int32_t scale = dec == 2 ? 100 : dec == 1 ? 10 : 1;
+    int32_t x = (int32_t)fm_floorf(fm_fabsf(v) * (float)scale + 0.5f);
+    char t[8];
+    b[0] = 0;
+    if (v < 0.0f && x)
+        tcat(b, "-");
+    tint(x / scale, t);
+    tcat(b, t);
+    if (dec) {
+        int32_t f = x % scale;
+        tcat(b, ".");
+        if (dec == 2 && f < 10)
+            tcat(b, "0");
+        tint(f, t);
+        tcat(b, t);
+    }
+}
+
+static int tlen(const char *s)
+{
+    int n = 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+static int stepped(int id) { return drone_param_stepped(id); }
+static int ival(float v) { return (int)fm_floorf(v + 0.5f); }
+static float pget(int id) { return drone_get_param(eng, id); }
+
+static int voice_of(int id) { return id >= DP_VOICE_BASE ? (id - DP_VOICE_BASE) / DV_COUNT : -1; }
+static int dv_of(int id) { return id >= DP_VOICE_BASE ? (id - DP_VOICE_BASE) % DV_COUNT : -1; }
+
+static const char *param_label(int id)
+{
+    switch (dv_of(id)) {
+    case DV_CHORD: return "CHORD";
+    case DV_OCT: return "OCT";
+    case DV_SPREAD: return "SPREAD";
+    case DV_FLUTTER: return "FLUTTER";
+    case DV_WAVE: return "WAVE";
+    case DV_POS: return "POSITION";
+    case DV_SWARM: return voice_of(id) ? "CHOIR" : "SWARM";
+    case DV_DETUNE: return "DETUNE";
+    case DV_LPF: return "LPF";
+    case DV_RES: return "RES";
+    case DV_DRIVE: return "DRIVE";
+    case DV_VOL: return "VOL";
+    case DV_CHORUS: return "CHORUS";
+    case DV_VOWEL_ON: return "VOWEL";
+    case DV_VOWEL1: return "VOWEL 1";
+    case DV_VOWEL2: return "VOWEL 2";
+    case DV_VMIX: return "MIX";
+    case DV_VRES: return "RES";
+    case DV_LOWS: return "LOWS";
+    default: break;
+    }
+    switch (id) {
+    case DP_KEY: return "KEY";
+    case DP_SCALE: return "SCALE";
+    case DP_LFO_SHAPE: return "SHAPE";
+    case DP_LFO_SPEED: return "SPEED";
+    case DP_LFO_DEPTH: return "DEPTH";
+    case DP_REVERB: return "REVERB";
+    case DP_VOLUME: return "VOLUME";
+    case DP_SPEED: return "MOTION";
+    case DP_TUNE_REF: return "A4";
+    case DP_JUST: return "TUNING";
+    case DP_GLIDE: return "GLIDE";
+    case DP_REV_DECAY: return "DECAY";
+    case DP_VOICE_SIZE: return "SIZE";
+    case DP_BREATH: return "BREATH";
+    case DP_WIDTH: return "WIDTH";
+    case DP_POWER: return "POWER";
+    default: return "";
+    }
+}
+
+static void hz_text(float f, char *b)
+{
+    if (f >= 1000.0f) {
+        tfix(f / 1000.0f, 1, b);
+        tcat(b, "K");
+    } else {
+        tint(ival(f), b);
+    }
+}
+
+static void param_text(int id, float v, char *b)
+{
+    int i = ival(v);
+    b[0] = 0;
+    switch (dv_of(id)) {
+    case DV_CHORD: tcpy(b, CHORD_N[i % DRONE_NUM_CHORDS], 16); return;
+    case DV_OCT:
+        if (i > 0)
+            tcat(b, "+");
+        tint(i, b + (i > 0));
+        return;
+    case DV_WAVE: tcpy(b, WAVE_N[i % DRONE_NUM_WAVES], 16); return;
+    case DV_LPF: hz_text(30.0f * fm_exp2f(v * 9.4f), b); return;
+    case DV_LOWS: hz_text(20.0f * fm_powf(25.0f, v), b); return;
+    case DV_VOWEL_ON: tcpy(b, i ? "ON" : "OFF", 8); return;
+    case DV_VOWEL1:
+    case DV_VOWEL2: tcpy(b, VOWEL_N[i % DRONE_NUM_VOWELS], 8); return;
+    case -1: break;
+    default: tint(ival(v * 100.0f), b); return;
+    }
+    switch (id) {
+    case DP_KEY: tcpy(b, NOTE_N[i % 12], 8); return;
+    case DP_SCALE: tcpy(b, SCALE_N[i % DRONE_NUM_SCALES], 16); return;
+    case DP_LFO_SHAPE: tcpy(b, LFO_N[i % DRONE_NUM_LFO_SHAPES], 16); return;
+    case DP_LFO_SPEED: {
+        float f = 0.02f * fm_exp2f(v * 9.0f);
+        if (f < 1.0f) {
+            tfix(1.0f / f, 1, b);
+            tcat(b, "S");
+        } else {
+            tfix(f, 1, b);
+            tcat(b, "HZ");
+        }
+        return;
+    }
+    case DP_TUNE_REF: tfix(v, 1, b); return;
+    case DP_JUST: tcpy(b, i ? "JUST" : "EQUAL", 8); return;
+    case DP_GLIDE:
+        tfix(v, 1, b);
+        tcat(b, "S");
+        return;
+    case DP_REV_DECAY:
+        tint(ival(2.0f * fm_powf(20.0f, v)), b);
+        tcat(b, "S");
+        return;
+    case DP_VOICE_SIZE: {
+        int32_t p = ival((fm_exp2f((v - 0.5f) * 0.9f) - 1.0f) * 100.0f);
+        if (p > 0)
+            tcat(b, "+");
+        tint(p, b + (p > 0));
+        tcat(b, "%");
+        return;
+    }
+    case DP_POWER: tcpy(b, i ? "ON" : "OFF", 8); return;
+    default: tint(ival(v * 100.0f), b); return;
+    }
+}
+
+/* -------------------------------------------------------------- patches --- */
+typedef struct {
+    char name[NAME_LEN];
+    float v[DP_COUNT];
+    float m[DP_COUNT];
+} patch_t;
+
+#define SET_MAGIC 0x44524E31u            /* "DRN1": the current sound */
+#define USER_MAGIC 0x44524E55u           /* "DRNU": the user presets */
+typedef struct {
+    uint32_t magic;
+    uint16_t count, preset;              /* count: DP_COUNT when saved; preset: the list's index it came from */
+    patch_t p;
+    uint8_t max_layers;
+    uint8_t rsv[3];
+} settings_t;
+typedef struct {
+    uint32_t magic;
+    uint16_t count, used;                /* used: bit per slot */
+    patch_t slot[NUSER];
+} user_t;
+
+static settings_t set;
+static user_t user;
+static int dirty;                        /* the sound changed since it was loaded or saved */
+static int unsaved;                      /* the sound changed since the settings were last written */
+static char cur_name[NAME_LEN];
+static int cur_preset;                   /* index in the preset list (factory then user) */
+static int max_layers = DRONE_MAX_LAYERS;
+
+static int nfactory(void) { return drone_preset_count(); }
+static int npresets(void) { return nfactory() + NUSER; }
+static int preset_exists(int i) { return i < nfactory() || (i < npresets() && (user.used >> (i - nfactory()) & 1u)); }
+
+static void preset_name(int i, char *b)
+{
+    if (i < nfactory()) {
+        tcpy(b, drone_preset_name(i), NAME_LEN);
+    } else {
+        tcpy(b, user.slot[i - nfactory()].name, NAME_LEN);
+    }
+}
+
+static void patch_apply(const patch_t *p)
+{
+    int i;
+    float power = pget(DP_POWER);
+    for (i = 0; i < DP_COUNT; i++) {
+        drone_set_param(eng, i, p->v[i]);
+        drone_set_mod(eng, i, p->m[i]);
+    }
+    drone_set_param(eng, DP_POWER, power);   /* a preset never switches the drone on or off */
+    tcpy(cur_name, p->name, NAME_LEN);
+}
+
+static void patch_take(patch_t *p)
+{
+    int i;
+    for (i = 0; i < DP_COUNT; i++) {
+        p->v[i] = drone_get_param(eng, i);
+        p->m[i] = drone_get_mod(eng, i);
+    }
+    tcpy(p->name, cur_name, NAME_LEN);
+}
+
+static void preset_load(int i)
+{
+    patch_t p;
+    if (!preset_exists(i))
+        return;
+    if (i < nfactory()) {
+        drone_preset_get(i, p.v, p.m);
+        preset_name(i, p.name);
+        patch_apply(&p);
+    } else {
+        patch_apply(&user.slot[i - nfactory()]);
+    }
+    cur_preset = i;
+    dirty = 0;
+    unsaved = 1;
+}
+
+static int settings_save(void)
+{
+    set.magic = SET_MAGIC;
+    set.count = DP_COUNT;
+    set.preset = (uint16_t)cur_preset;
+    set.max_layers = (uint8_t)max_layers;
+    patch_take(&set.p);
+    if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) != 0)
+        return -1;
+    unsaved = 0;
+    return 0;
+}
+
+static void settings_load(void)
+{
+    if (plat_store_load(OBJ_USER, &user, sizeof user) != (int)sizeof user || user.magic != USER_MAGIC ||
+        user.count != DP_COUNT) {
+        uint8_t *z = (uint8_t *)&user;
+        uint32_t i;
+        for (i = 0; i < sizeof user; i++)
+            z[i] = 0;
+        user.magic = USER_MAGIC;
+        user.count = DP_COUNT;
+    }
+    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) == (int)sizeof set && set.magic == SET_MAGIC &&
+        set.count == DP_COUNT) {
+        patch_apply(&set.p);
+        drone_set_param(eng, DP_POWER, set.p.v[DP_POWER]);
+        cur_preset = set.preset < npresets() ? set.preset : 0;
+        if (set.max_layers >= 1 && set.max_layers <= DRONE_MAX_LAYERS)
+            max_layers = set.max_layers;
+        dirty = 0;
+    } else {
+        preset_load(1);                  /* Monks in a Cave */
+        drone_set_param(eng, DP_POWER, 1.0f);
+    }
+    unsaved = 0;
+}
+
+/* ------------------------------------------------------------------ audio --- */
+static void midi_in(void)                /* MIDI in: a note sets the key, CC 1 the vowel */
+{
+    uint32_t pkt;
+    int port;
+    while (plat_midi_in(&pkt, &port)) {
+        uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = pkt >> 24;
+        if ((st & 0xF0u) == 0x90u && d2)
+            drone_set_param(eng, DP_KEY, (float)(d1 % 12u));
+        else if ((st & 0xF0u) == 0xB0u && d1 == 1u)
+            drone_set_param(eng, VB(DV_VMIX), (float)d2 / 127.0f);
+    }
+}
+
+void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+{
+    uint32_t i;
+    float gain = (float)master_q12 / 4096.0f * 8388607.0f;   /* MASTER, read once a block */
+    if (!eng_ready || n > APP_BLOCK) {
+        for (i = 0; i < 2u * n; i++)
+            lr[i] = 0;
+        return;
+    }
+    midi_in();
+    drone_render(eng, bufL, bufR, (int)n);
+    for (i = 0; i < n; i++) {
+        gain_now += (gain - gain_now) * 0.004f;               /* ~5 ms: turning MASTER does not click */
+        lr[2 * i] = (int32_t)(bufL[i] * gain_now);
+        lr[2 * i + 1] = (int32_t)(bufR[i] * gain_now);
+    }
+}
+
+void app_panic(void)
+{
+    if (eng)
+        drone_set_param(eng, DP_POWER, 0.0f);
+    gain_now = 0.0f;
+}
+
+void app_init(void)
+{
+    eng = drone_create_in(dsp_mem, sizeof dsp_mem, SR_FM1, SR_FM1);
+    if (!eng)
+        return;
+    settings_load();
+    drone_set_max_layers(eng, max_layers);
+    drone_prepare(eng);                  /* both voices' wavetables, before the first sound */
+    eng_ready = 1;
+}
+
+/* ---------------------------------------------------------------- colours --- */
+#define K_BG RGB(14, 14, 18)
+#define K_PANEL RGB(22, 22, 28)
+#define K_GRID RGB(32, 32, 40)
+#define K_LINE RGB(46, 46, 56)
+#define K_DIM RGB(84, 84, 96)
+#define K_GRAY RGB(150, 150, 160)
+#define K_TEXT RGB(228, 228, 234)
+#define K_A RGB(250, 168, 76)            /* voice A: amber */
+#define K_B RGB(97, 214, 219)            /* voice B: teal */
+#define K_LFO RGB(204, 133, 255)         /* the LFO: violet */
+#define K_FX RGB(255, 122, 92)
+#define K_SCALE RGB(118, 222, 136)
+#define K_HOME RGB(238, 238, 242)
+#define K_GREEN RGB(90, 220, 110)
+#define K_YELLOW RGB(240, 210, 70)
+#define K_RED RGB(240, 70, 60)
+
+/* -------------------------------------------------------------- sections --- */
+enum { SEC_HOME, SEC_VOICE, SEC_LFO, SEC_FX, SEC_SCALE, SEC_GLOBAL, SEC_SAVE, NSEC };
+#define CUR(x) (1000 + (x))              /* a knob spec: the current voice's parameter x */
+typedef struct {
+    const char *name;
+    int16_t k[4];
+} page_t;
+
+static const page_t PG_HOME = {"HOME", {VA(DV_CHORD), VB(DV_CHORD), VB(DV_VMIX), DP_REVERB}};
+static const page_t PG_VOICE[5] = {
+    {"PITCH", {CUR(DV_CHORD), CUR(DV_OCT), CUR(DV_SPREAD), CUR(DV_FLUTTER)}},
+    {"OSC", {CUR(DV_WAVE), CUR(DV_POS), CUR(DV_SWARM), CUR(DV_DETUNE)}},
+    {"FILTER", {CUR(DV_LPF), CUR(DV_RES), CUR(DV_DRIVE), CUR(DV_VOL)}},
+    {"VOWEL", {CUR(DV_VOWEL1), CUR(DV_VMIX), CUR(DV_VRES), CUR(DV_VOWEL2)}},
+    {"VOICE", {CUR(DV_VOWEL_ON), CUR(DV_LOWS), DP_VOICE_SIZE, DP_BREATH}},
+};
+static const page_t PG_LFO = {"LFO", {DP_LFO_SHAPE, DP_LFO_SPEED, DP_LFO_DEPTH, DP_SPEED}};
+static const page_t PG_FX = {"FX", {VA(DV_CHORUS), VB(DV_CHORUS), DP_REVERB, DP_REV_DECAY}};
+static const page_t PG_SCALE = {"SCALE", {DP_KEY, DP_SCALE, DP_TUNE_REF, DP_JUST}};
+
+/* the GLOBAL list: parameters, then the CPU guard's ceiling (-1) and the load (-2, shown only) */
+static const int16_t GLOBAL_ROWS[] = {DP_GLIDE, DP_SPEED, DP_WIDTH, DP_VOLUME, DP_VOICE_SIZE, DP_BREATH,
+                                      DP_TUNE_REF, DP_JUST, VB(DV_LOWS), -1, -2};
+#define NGLOBAL ((int)(sizeof GLOBAL_ROWS / sizeof GLOBAL_ROWS[0]))
+
+static struct {
+    int sec, part, vpage[2];
+    int glob;                            /* GLOBAL: the row */
+    int save_slot, save_cur;             /* SAVE: the slot, the cursor in the name */
+    char save_name[NAME_LEN];
+    int back;                            /* the section SAVE returns to */
+    char msg[2][24];
+    uint32_t msg_until;
+    char flash[20];                      /* a stepped value just changed: big over the picture */
+    uint32_t flash_until;
+    int browse;                          /* PRESETS turned: the preset shown (-1 none) */
+    uint32_t browse_at;
+    uint32_t btn, keys;
+    uint32_t lfo_down;                   /* LFO held since (0: not held) */
+    int lfo_used;                        /* turned a knob while LFO was held */
+    uint32_t enc_at[NE];
+    float meter, meter_l, meter_r;
+    int top, disp, deck;                 /* redraw flags */
+    uint32_t top_at, disp_at, deck_at;
+    uint32_t off_at;                     /* PLAY switched the drone off at: the settings saved once it is silent */
+    int cpu, cpu_hi, cpu_lo;
+    uint32_t cpu_at;
+} ui;
+
+static const page_t *cur_page(void)
+{
+    switch (ui.sec) {
+    case SEC_VOICE: return &PG_VOICE[ui.vpage[ui.part]];
+    case SEC_LFO: return &PG_LFO;
+    case SEC_FX: return &PG_FX;
+    case SEC_SCALE: return &PG_SCALE;
+    default: return &PG_HOME;
+    }
+}
+
+static int voice_pages(int part) { return part ? 5 : 3; }
+
+static int knob_id(int i)                /* the parameter knob i turns on this page (-1: none) */
+{
+    int k;
+    if (ui.sec == SEC_GLOBAL || ui.sec == SEC_SAVE)
+        return -1;
+    k = cur_page()->k[i];
+    if (k >= 1000)
+        return DP_VOICE_BASE + ui.part * DV_COUNT + (k - 1000);
+    return k;
+}
+
+static uint16_t sec_colour(void)
+{
+    switch (ui.sec) {
+    case SEC_VOICE: return ui.part ? K_B : K_A;
+    case SEC_LFO: return K_LFO;
+    case SEC_FX: return K_FX;
+    case SEC_SCALE: return K_SCALE;
+    case SEC_SAVE: return K_YELLOW;
+    case SEC_GLOBAL: return K_GRAY;
+    default: return K_HOME;
+    }
+}
+
+static uint16_t param_colour(int id)
+{
+    int v = voice_of(id);
+    if (v == 0)
+        return K_A;
+    if (v == 1)
+        return K_B;
+    if (id == DP_LFO_SHAPE || id == DP_LFO_SPEED || id == DP_LFO_DEPTH)
+        return K_LFO;
+    return ui.sec == SEC_HOME ? K_HOME : sec_colour();
+}
+
+static void redraw_all(void) { ui.top = ui.disp = ui.deck = 1; }
+
+void app_say(const char *a, const char *b)
+{
+    char t[48];
+    tcpy(ui.msg[0], a ? a : "", 24);
+    tcpy(ui.msg[1], b ? b : "", 24);
+    ui.msg_until = plat_ms() + 1300u;
+    ui.top = 1;
+    if (ann_on()) {
+        t[0] = 0;
+        tcat(t, ui.msg[0]);
+        if (ui.msg[1][0]) {
+            tcat(t, " ");
+            tcat(t, ui.msg[1]);
+        }
+        ann_say(t, 0, ANN_NOW);
+    }
+}
+
+static void flash(const char *s)
+{
+    tcpy(ui.flash, s, sizeof ui.flash);
+    ui.flash_until = plat_ms() + 700u;
+    ui.disp = 1;
+}
+
+static void go(int sec)
+{
+    if (ui.sec != sec)
+        ui.sec = sec;
+    redraw_all();
+}
+
+/* ------------------------------------------------------------- editing --- */
+static float accel(int enc, int det, uint32_t now)
+{
+    uint32_t dt = now - ui.enc_at[enc];
+    float a = (float)(det < 0 ? -det : det);
+    ui.enc_at[enc] = now;
+    if (dt < 35u)
+        a *= 4.0f;
+    else if (dt < 90u)
+        a *= 2.0f;
+    return det < 0 ? -a : a;
+}
+
+static void edited(void)
+{
+    if (!dirty) {
+        dirty = 1;
+        ui.top = 1;
+    }
+    unsaved = 1;
+    ui.deck = ui.disp = 1;
+}
+
+static void param_turn(int id, int det, float a)
+{
+    float lo, hi, v = pget(id), old = v;
+    char t[20];
+    drone_param_range(id, &lo, &hi);
+    if (stepped(id)) {
+        v += (float)det;
+        if (id == DP_KEY)                 /* the key wraps round */
+            v = (float)(((ival(v) % 12) + 12) % 12);
+    } else {
+        float step = id == DP_TUNE_REF ? 0.1f : (hi - lo) * 0.01f;
+        v += a * step;
+    }
+    v = v < lo ? lo : v > hi ? hi : v;
+    if (v == old)
+        return;
+    drone_set_param(eng, id, v);
+    edited();
+    if (stepped(id)) {
+        param_text(id, v, t);
+        flash(t);
+    }
+}
+
+static void mod_turn(int id, float a)
+{
+    float m = drone_get_mod(eng, id) + a * 0.02f;
+    m = m < -1.0f ? -1.0f : m > 1.0f ? 1.0f : m;
+    if (m > -0.015f && m < 0.015f)
+        m = 0.0f;
+    drone_set_mod(eng, id, m);
+    edited();
+}
+
+static void octave_shift(int d)
+{
+    int v;
+    for (v = 0; v < 2; v++) {
+        int id = DP_VOICE_BASE + v * DV_COUNT + DV_OCT;
+        float o = pget(id) + (float)d;
+        if (o >= -2.0f && o <= 2.0f)
+            drone_set_param(eng, id, o);
+    }
+    edited();
+    app_say("OCTAVE", d < 0 ? "DOWN" : "UP");
+}
+
+static void save_enter(void)
+{
+    int i;
+    ui.back = ui.sec == SEC_SAVE ? ui.back : ui.sec;
+    ui.save_slot = cur_preset >= nfactory() ? cur_preset - nfactory() : 0;
+    if (cur_preset < nfactory())          /* a factory sound: the first free slot */
+        for (i = 0; i < NUSER; i++)
+            if (!(user.used >> i & 1u)) {
+                ui.save_slot = i;
+                break;
+            }
+    tcpy(ui.save_name, cur_name, NAME_LEN);
+    for (i = 0; ui.save_name[i]; i++)     /* the screen's faces: capitals */
+        if (ui.save_name[i] >= 'a' && ui.save_name[i] <= 'z')
+            ui.save_name[i] = (char)(ui.save_name[i] - 32);
+    ui.save_cur = 0;
+    go(SEC_SAVE);
+}
+
+static void save_commit(void)
+{
+    patch_t *p = &user.slot[ui.save_slot];
+    int ok;
+    tcpy(cur_name, ui.save_name, NAME_LEN);
+    patch_take(p);
+    user.used |= 1u << ui.save_slot;
+    user.magic = USER_MAGIC;
+    user.count = DP_COUNT;
+    ok = plat_store_save(OBJ_USER, &user, sizeof user) == 0;
+    cur_preset = nfactory() + ui.save_slot;
+    ok = ok && settings_save() == 0;
+    dirty = 0;
+    go(ui.back);
+    app_say(ok ? "SAVED" : "SAVE", ok ? cur_name : "FAILED");
+}
+
+static const char LETTERS[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+
+static void save_turn(int k, int det)
+{
+    int n = (int)sizeof LETTERS - 1, i, len;
+    if (k == 0) {
+        ui.save_slot = ((ui.save_slot + det) % NUSER + NUSER) % NUSER;
+    } else if (k == 1) {
+        ui.save_cur = ui.save_cur + det < 0 ? 0 : ui.save_cur + det > NAME_LEN - 2 ? NAME_LEN - 2 : ui.save_cur + det;
+    } else if (k == 2) {
+        len = tlen(ui.save_name);
+        while (len <= ui.save_cur)        /* the cursor past the end: spaces up to it */
+            ui.save_name[len++] = ' ';
+        ui.save_name[len] = 0;
+        for (i = 0; i < n && LETTERS[i] != ui.save_name[ui.save_cur]; i++) {
+        }
+        i = ((i + det) % n + n) % n;
+        ui.save_name[ui.save_cur] = LETTERS[i];
+        len = tlen(ui.save_name);         /* trailing spaces dropped */
+        while (len > 0 && ui.save_name[len - 1] == ' ')
+            ui.save_name[--len] = 0;
+    }
+    ui.disp = ui.deck = 1;
+}
+
+static void global_turn(int det, float a)
+{
+    int r = GLOBAL_ROWS[ui.glob];
+    if (r == -1) {
+        max_layers += det;
+        max_layers = max_layers < 1 ? 1 : max_layers > DRONE_MAX_LAYERS ? DRONE_MAX_LAYERS : max_layers;
+        drone_set_max_layers(eng, max_layers);
+        unsaved = 1;
+        ui.disp = ui.deck = 1;
+    } else if (r >= 0) {
+        param_turn(r, det, a);
+    }
+}
+
+/* the chord's notes and the scale, as pitch-class bits */
+static uint32_t chord_pcs(int voice)
+{
+    int st[8], n, i, key = ival(drone_get_effective(eng, DP_KEY));
+    uint32_t b = 0;
+    n = drone_chord_semitones(ival(drone_get_effective(eng, DP_SCALE)),
+                              ival(drone_get_effective(eng, DP_VOICE_BASE + voice * DV_COUNT + DV_CHORD)), st);
+    for (i = 0; i < n; i++)
+        b |= 1u << ((key + st[i]) % 12);
+    return b;
+}
+
+static uint32_t scale_pcs(void)
+{
+    int st[8], n, i, key = ival(drone_get_effective(eng, DP_KEY));
+    uint32_t b = 0;
+    n = drone_chord_semitones(ival(drone_get_effective(eng, DP_SCALE)), 11, st);   /* the ninth: 1 3 5 7 9 */
+    for (i = 0; i < n; i++)
+        b |= 1u << ((key + st[i]) % 12);
+    n = drone_chord_semitones(ival(drone_get_effective(eng, DP_SCALE)), 12, st);   /* quartal: 1 4 7 10 */
+    for (i = 0; i < n; i++)
+        b |= 1u << ((key + st[i]) % 12);
+    return b;
+}
+
+static void leds(void)
+{
+    static const int SEC_BTN[NSEC] = {B_HOME, B_EDIT, B_LFO, B_FX, B_SEL, B_GLO, B_SAVE};
+    uint32_t lit = 1u << SEC_BTN[ui.sec], dim, keys = 0, dkeys = 0, chord, scale, k;
+    if (pget(DP_POWER) > 0.5f)
+        lit |= (1u << B_PLAY) | LED_PLAY_GREEN;
+    if (pget(VB(DV_VOWEL_ON)) > 0.5f)
+        lit |= 1u << B_ARP;
+    if (dirty)
+        lit |= 1u << B_SAVE;
+    if (ui.sec == SEC_VOICE && ui.part == 1 && ui.vpage[1] >= 3)
+        lit |= 1u << B_ENV;
+    dim = (1u << B_HOME) | (1u << B_EDIT) | (1u << B_ENV) | (1u << B_LFO) | (1u << B_FX) | (1u << B_SEL) |
+          (1u << B_GLO) | (1u << B_SAVE) | (1u << B_PLAY) | (1u << B_ARP) | (1u << B_OCTDN) | (1u << B_OCTUP);
+    chord = chord_pcs(0) | chord_pcs(1);
+    scale = scale_pcs();
+    for (k = 0; k < NKEYS; k++) {
+        uint32_t pc = (53u + k) % 12u;    /* key 0 is F3 */
+        if (chord >> pc & 1u)
+            keys |= 1u << k;
+        else if (scale >> pc & 1u)
+            dkeys |= 1u << k;
+    }
+    plat_lights(lit | ui.btn, keys | ui.keys, dim & ~lit, dkeys, 1);
+}
+
+static void input(void)
+{
+    uint32_t btn = plat_buttons(), keys = plat_keys(), now = plat_ms(), k, pressed, released;
+    int32_t e;
+    pressed = btn & ~ui.btn;
+    released = ui.btn & ~btn;
+
+    for (k = 0; k < NKEYS; k++)           /* a key: the drone's key */
+        if ((keys >> k & 1u) && !(ui.keys >> k & 1u)) {
+            int pc = (int)((53u + k) % 12u);
+            drone_set_param(eng, DP_KEY, (float)pc);
+            edited();
+            flash(NOTE_N[pc]);
+        }
+
+    if (pressed >> B_LFO & 1u) {
+        ui.lfo_down = now ? now : 1u;
+        ui.lfo_used = 0;
+        ui.deck = ui.top = 1;
+    }
+    if (released >> B_LFO & 1u) {
+        if (!ui.lfo_used)
+            go(SEC_LFO);
+        ui.lfo_down = 0;
+        ui.deck = ui.top = 1;
+    }
+    if (pressed >> B_HOME & 1u)
+        go(SEC_HOME);
+    if (pressed >> B_EDIT & 1u) {
+        if (ui.sec == SEC_VOICE)
+            ui.part ^= 1;
+        go(SEC_VOICE);
+    }
+    if (pressed >> B_ENV & 1u) {
+        ui.part = 1;
+        ui.vpage[1] = 3;
+        go(SEC_VOICE);
+    }
+    if (pressed >> B_FX & 1u)
+        go(SEC_FX);
+    if (pressed >> B_SEL & 1u)
+        go(SEC_SCALE);
+    if (pressed >> B_GLO & 1u)
+        go(SEC_GLOBAL);
+    if (pressed >> B_SAVE & 1u) {
+        if (ui.sec == SEC_SAVE)
+            save_commit();
+        else
+            save_enter();
+    }
+    if (pressed >> B_PLAY & 1u) {
+        int on = pget(DP_POWER) < 0.5f;
+        drone_set_param(eng, DP_POWER, on ? 1.0f : 0.0f);
+        ui.off_at = on ? 0 : now;
+        unsaved = 1;
+        app_say("DRONE", on ? "ON" : "OFF");
+    }
+    if (pressed >> B_ARP & 1u) {
+        int on = pget(VB(DV_VOWEL_ON)) < 0.5f;
+        drone_set_param(eng, VB(DV_VOWEL_ON), on ? 1.0f : 0.0f);
+        edited();
+        app_say("VOWEL", on ? "ON" : "OFF");
+    }
+    if (pressed >> B_OCTDN & 1u)
+        octave_shift(-1);
+    if (pressed >> B_OCTUP & 1u)
+        octave_shift(1);
+
+    for (k = 0; k < NE; k++) {
+        float a;
+        if ((e = plat_enc((int)k)) == 0)
+            continue;
+        a = accel((int)k, (int)e, now);
+        if (k == EN_PRESET) {
+            int i = ui.browse >= 0 ? ui.browse : cur_preset, n = npresets(), guard;
+            int step = e > 0 ? 1 : -1, s;
+            for (s = 0; s < (e < 0 ? -e : e); s++)
+                for (guard = 0, i = (i + step + n) % n; !preset_exists(i) && guard < n; guard++)
+                    i = (i + step + n) % n;
+            ui.browse = i;
+            ui.browse_at = now;
+            ui.disp = 1;
+        } else if (k == EN_SELECT) {
+            if (ui.sec == SEC_VOICE) {
+                int n = voice_pages(ui.part);
+                ui.vpage[ui.part] = ((ui.vpage[ui.part] + (int)e) % n + n) % n;
+                redraw_all();
+            } else if (ui.sec == SEC_GLOBAL) {
+                ui.glob = clamp(ui.glob + (int)e, 0, NGLOBAL - 1);
+                ui.disp = ui.deck = 1;
+            } else if (ui.sec == SEC_SAVE) {
+                save_turn(0, (int)e);
+            }
+        } else if (k == EN_ALGO) {
+            if (ui.sec == SEC_VOICE)
+                param_turn(DP_VOICE_BASE + ui.part * DV_COUNT + DV_WAVE, (int)e, a);
+            else if (ui.sec == SEC_LFO)
+                param_turn(DP_LFO_SHAPE, (int)e, a);
+            else if (ui.sec == SEC_SCALE)
+                param_turn(DP_SCALE, (int)e, a);
+            else if (ui.sec == SEC_HOME)
+                param_turn(DP_KEY, (int)e, a);
+        } else {                          /* KNOB 1-4 */
+            int i = (int)(k - EN_K1), id = knob_id(i);
+            if (ui.sec == SEC_SAVE)
+                save_turn(i, (int)e);
+            else if (ui.sec == SEC_GLOBAL)
+                global_turn((int)e, a);
+            else if (id >= 0 && ui.lfo_down) {
+                ui.lfo_used = 1;
+                mod_turn(id, a);
+            } else if (id >= 0) {
+                param_turn(id, (int)e, a);
+            }
+        }
+    }
+
+    if (btn != ui.btn || keys != ui.keys)
+        ui.top = 1;
+    ui.btn = btn;
+    ui.keys = keys;
+}
+
+void app_input_only(void) { input(); }
+
+/* ------------------------------------------------------------- drawing --- */
+#define TOP_H 50
+#define DISP_Y 50
+#define DISP_H 100
+#define DECK_Y 150
+#define DECK_H 90
+#define ARC_N 91
+
+static float arc_c[ARC_N], arc_s[ARC_N];
+
+static void disc(int32_t cx, int32_t cy, int32_t r, uint16_t c)
+{
+    int32_t dy;
+    for (dy = -r; dy <= r; dy++) {
+        int32_t hw = (int32_t)fm_sqrtf((float)(r * r - dy * dy) + 0.5f);
+        cv_rect(cx - hw, cy + dy, 2 * hw + 1, 1, c);
+    }
+}
+
+static void arc(int32_t cx, int32_t cy, float r, float from, float to, uint16_t c, int thick)
+{
+    int i0 = (int)(from * (ARC_N - 1) + 0.5f), i1 = (int)(to * (ARC_N - 1) + 0.5f), i, t;
+    i0 = clamp(i0, 0, ARC_N - 1);
+    i1 = clamp(i1, 0, ARC_N - 1);
+    for (i = i0; i <= i1; i++)
+        for (t = 0; t < thick; t++) {
+            float rr = r + (float)t - (float)(thick - 1) * 0.5f;
+            cv_pset(cx + (int32_t)fm_floorf(arc_c[i] * rr + 0.5f), cy + (int32_t)fm_floorf(arc_s[i] * rr + 0.5f), c);
+        }
+}
+
+static void text_c(int32_t cx, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text(cx - text_w(f, s) / 2, y, f, s, c);
+}
+
+static void pill(int32_t x, int32_t y, int32_t w, const char *s, int on, uint16_t c)
+{
+    uint16_t bg = on ? c : K_PANEL;
+    cv_rect(x + 2, y, w - 4, 17, bg);
+    cv_rect(x + 1, y + 1, 1, 15, bg);
+    cv_rect(x, y + 2, 1, 13, bg);
+    cv_rect(x + w - 2, y + 1, 1, 15, bg);
+    cv_rect(x + w - 1, y + 2, 1, 13, bg);
+    text_c(x + w / 2, y + 2, &FONT_XS, s, on ? K_BG : K_GRAY);
+}
+
+static void pills(const char *const *names, int n, int on, uint16_t c)
+{
+    int32_t w[8], total = 0, x, i, gap = n > 4 ? 3 : 4;
+    for (i = 0; i < n; i++) {
+        w[i] = text_w(&FONT_XS, names[i]) + (n > 4 ? 8 : 14);
+        total += w[i];
+    }
+    total += gap * (n - 1);
+    x = (240 - total) / 2;
+    if (x < 4)
+        x = 4;
+    for (i = 0; i < n; i++) {
+        pill(x, 31, w[i], names[i], i == on, c);
+        x += w[i] + gap;
+    }
+}
+
+static void draw_top(void)
+{
+    uint16_t c = sec_colour();
+    uint32_t now = plat_ms(), i;
+    char t[32];
+    int32_t x;
+    float db;
+    cv_begin(240, TOP_H, K_BG);
+    if (now < ui.msg_until) {
+        x = cv_text(8, 6, &FONT_B, ui.msg[0], K_TEXT);
+        cv_text(x + 8, 6, &FONT_B, ui.msg[1], c);
+    } else {
+        static const char *const TITLE[NSEC] = {"HOME", "VOICE", "LFO", "FX", "SCALE", "GLOBAL", "SAVE"};
+        tcpy(t, TITLE[ui.sec], sizeof t);
+        if (ui.sec == SEC_VOICE)
+            tcat(t, ui.part ? " B" : " A");
+        x = cv_text(8, 6, &FONT_B, t, c);
+        if (ui.lfo_down && ui.sec != SEC_LFO)
+            cv_text(x + 8, 9, &FONT_XS, "LFO AMOUNT", K_LFO);
+        else if (dirty)
+            cv_text(x + 8, 9, &FONT_XS, "EDITED", K_DIM);
+        if (pget(DP_POWER) < 0.5f)
+            cv_text(x + (dirty ? 60 : 8), 9, &FONT_XS, "OFF", K_RED);
+    }
+    /* the output meter: green, yellow, red segments; the caret is MASTER */
+    db = 20.0f * fm_log2f(ui.meter > 1e-5f ? ui.meter : 1e-5f) * 0.30103f;
+    for (i = 0; i < 10u; i++) {
+        float th = -42.0f + 4.2f * (float)i;
+        uint16_t sc = i < 6u ? K_GREEN : i < 8u ? K_YELLOW : K_RED;
+        cv_rect(178 + (int32_t)i * 5, 9, 4, 9, db > th ? sc : K_LINE);
+    }
+    x = 178 + (int32_t)(plat_master() * 49u / 4096u);
+    cv_rect(x - 1, 20, 3, 2, K_TEXT);
+    cv_rect(x, 22, 1, 2, K_TEXT);
+
+    if (ui.sec == SEC_VOICE) {
+        static const char *const NAMES[5] = {"PITCH", "OSC", "FILTER", "VOWEL", "VOICE"};
+        pills(NAMES, voice_pages(ui.part), ui.vpage[ui.part], c);
+    } else if (ui.sec == SEC_LFO) {
+        pills(LFO_N, DRONE_NUM_LFO_SHAPES, ival(pget(DP_LFO_SHAPE)), c);
+    } else if (ui.sec == SEC_HOME) {
+        text_c(120, 33, &FONT_XS, cur_name, K_GRAY);
+    } else if (ui.sec == SEC_FX) {
+        static const char *const NAMES[2] = {"CHORUS", "REVERB"};
+        pills(NAMES, 2, 1, c);
+    } else if (ui.sec == SEC_SCALE) {
+        static const char *const NAMES[2] = {"EQUAL", "JUST"};
+        pills(NAMES, 2, pget(DP_JUST) > 0.5f, c);
+    }
+    cv_blit(0, 0);
+}
+
+/* --- the picture ----------------------------------------------------------- */
+static float wave_buf[64];
+static float osc_m[32], osc_g[32], osc_c[32];
+
+static void panel_bg(void)
+{
+    int32_t x, y;
+    cv_rect(4, 2, 232, DISP_H - 4, K_PANEL);
+    for (x = 24; x < 236; x += 24)
+        cv_rect(x, 3, 1, DISP_H - 6, K_GRID);
+    for (y = 22; y < DISP_H - 2; y += 20)
+        cv_rect(5, y, 230, 1, K_GRID);
+}
+
+/* the notes both swarms play: a strip of keys, a bar per oscillator */
+static void note_strip(int32_t y, int32_t h, int only)
+{
+    int32_t m, v, i;
+    uint32_t sc = scale_pcs();
+    int key = ival(drone_get_effective(eng, DP_KEY));
+    cv_rect(8, y, 224, h, K_BG);
+    for (m = 24; m <= 96; m++) {
+        int32_t x = 10 + (m - 24) * 220 / 72, pc = m % 12;
+        if (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10)
+            cv_rect(x - 1, y + 1, 2, h - 2, K_PANEL);
+        if (pc == key)
+            cv_rect(x, y + 1, 1, h - 2, K_LINE);
+        else if (sc >> pc & 1u)
+            cv_pset(x, y + h - 3, K_DIM);
+    }
+    for (v = 0; v < 2; v++) {
+        int32_t y0 = only >= 0 ? y + 2 : v == 0 ? y + 2 : y + h / 2 + 1;
+        int32_t hh = only >= 0 ? h - 4 : h / 2 - 3;
+        if (only >= 0 && v != only)
+            continue;
+        drone_get_osc_state(eng, v, osc_m, osc_g, osc_c);
+        for (i = 0; i < DRONE_OSC_PER_VOICE; i++) {
+            float g = osc_g[i] > 1.0f ? 1.0f : osc_g[i];
+            int32_t x, bh;
+            if (g < 0.02f)
+                continue;
+            x = 10 + (int32_t)((osc_m[i] + osc_c[i] / 100.0f - 24.0f) * 220.0f / 72.0f);
+            bh = (int32_t)(g * (float)hh);
+            cv_rect(x, y0 + hh - bh, 2, bh, v ? K_B : K_A);
+        }
+    }
+}
+
+static void chord_line(char *b, int voice)
+{
+    int st[8], n, i, key = ival(drone_get_effective(eng, DP_KEY));
+    n = drone_chord_semitones(ival(drone_get_effective(eng, DP_SCALE)),
+                              ival(drone_get_effective(eng, DP_VOICE_BASE + voice * DV_COUNT + DV_CHORD)), st);
+    b[0] = 0;
+    for (i = 0; i < n; i++) {
+        if (i)
+            tcat(b, " ");
+        tcat(b, NOTE_N[(key + st[i]) % 12]);
+    }
+}
+
+static void pic_home(void)
+{
+    char t[32];
+    int key = ival(drone_get_effective(eng, DP_KEY)), sc = ival(drone_get_effective(eng, DP_SCALE));
+    tcpy(t, NOTE_N[key], sizeof t);
+    tcat(t, " ");
+    tcat(t, SCALE_N[sc]);
+    text_c(120, 6, &FONT_L, t, K_TEXT);
+    cv_text(10, 42, &FONT_XS, "A", K_A);
+    cv_text(22, 42, &FONT_XS, CHORD_N[ival(drone_get_effective(eng, VA(DV_CHORD)))], K_A);
+    chord_line(t, 0);
+    cv_text(10, 54, &FONT_XS, t, K_A);
+    t[0] = 0;
+    tcat(t, CHORD_N[ival(drone_get_effective(eng, VB(DV_CHORD)))]);
+    cv_text(230 - text_w(&FONT_XS, t) - 12, 42, &FONT_XS, t, K_B);
+    cv_text(222, 42, &FONT_XS, "B", K_B);
+    chord_line(t, 1);
+    cv_text(230 - text_w(&FONT_XS, t), 54, &FONT_XS, t, K_B);
+    note_strip(70, 26, -1);
+}
+
+static void wave_line(float pos, int32_t x0, int32_t y0, int32_t w, int32_t amp, uint16_t c, int fill)
+{
+    int32_t i, px = 0, py = 0;
+    float peak = 1e-3f;
+    drone_get_voice_wave(eng, ui.part, pos, wave_buf, 48);
+    for (i = 0; i < 48; i++)
+        if (fm_fabsf(wave_buf[i]) > peak)
+            peak = fm_fabsf(wave_buf[i]);
+    for (i = 0; i < 48; i++) {
+        int32_t x = x0 + i * w / 47, y = y0 - (int32_t)(wave_buf[i] / peak * (float)amp);
+        if (fill)
+            cv_rect(x, y < y0 ? y : y0, w / 47 + 1, y < y0 ? y0 - y : y - y0, RGB(40, 60, 64));
+        if (i)
+            cv_line(px, py, x, y, c);
+        px = x;
+        py = y;
+    }
+}
+
+static void pic_osc(void)
+{
+    int f;
+    float pos = drone_get_effective(eng, DP_VOICE_BASE + ui.part * DV_COUNT + DV_POS);
+    uint16_t c = ui.part ? K_B : K_A;
+    char t[16];
+    for (f = 15; f >= 0; f -= 3)        /* the table's frames, stacked back to front */
+        wave_line((float)f / 15.0f, 22 + f * 3, 74 - f * 3, 150, 16, K_LINE, 0);
+    f = (int)(pos * 15.0f + 0.5f);
+    wave_line(pos, 22 + f * 3, 74 - f * 3, 150, 16, c, 1);
+    param_text(DP_VOICE_BASE + ui.part * DV_COUNT + DV_WAVE,
+               drone_get_effective(eng, DP_VOICE_BASE + ui.part * DV_COUNT + DV_WAVE), t);
+    cv_text(10, 6, &FONT_XS, t, c);
+}
+
+static void pic_pitch(void)
+{
+    char t[40];
+    uint16_t c = ui.part ? K_B : K_A;
+    tcpy(t, CHORD_N[ival(drone_get_effective(eng, DP_VOICE_BASE + ui.part * DV_COUNT + DV_CHORD))], sizeof t);
+    text_c(120, 6, &FONT_M, t, c);
+    chord_line(t, ui.part);
+    text_c(120, 34, &FONT_S, t, K_GRAY);
+    note_strip(58, 36, ui.part);
+}
+
+static void pic_filter(void)
+{
+    int base = DP_VOICE_BASE + ui.part * DV_COUNT, i;
+    float fc = 30.0f * fm_exp2f(drone_get_effective(eng, base + DV_LPF) * 9.4f);
+    float res = drone_get_effective(eng, base + DV_RES), q2 = 0.7f + res * res * 11.0f;
+    uint16_t c = ui.part ? K_B : K_A;
+    int32_t px = 0, py = 0;
+    char t[16];
+    for (i = 0; i < 112; i++) {
+        float f = 30.0f * fm_exp2f((float)i / 111.0f * 9.3f), x = f / fc, x2 = x * x;
+        float d1 = (1.0f - x2) * (1.0f - x2) + x2 / 0.36f, d2 = (1.0f - x2) * (1.0f - x2) + x2 / (q2 * q2);
+        float db = -10.0f * fm_log2f(d1 * d2) * 0.30103f + 20.0f * fm_log2f(1.0f / (1.0f + res * res * 1.5f)) * 0.30103f;
+        int32_t xx = 8 + i * 2, yy = 30 - (int32_t)(db * 1.3f);
+        yy = clamp(yy, 4, DISP_H - 4);
+        cv_rect(xx, yy, 2, DISP_H - 4 - yy, RGB(36, 36, 44));
+        if (i)
+            cv_line(px, py, xx, yy, c);
+        px = xx;
+        py = yy;
+    }
+    hz_text(fc, t);
+    tcat(t, " HZ");
+    cv_text(10, 6, &FONT_XS, t, c);
+}
+
+static void pic_vowel(void)
+{
+    float hz[5], amp[5], q[5], f0, root = 200.0f, mix;
+    int i, k;
+    int32_t px = 0, py = 0, x;
+    int on = drone_get_effective(eng, VB(DV_VOWEL_ON)) > 0.5f;
+    drone_get_formants(eng, 1, hz, amp, q);
+    drone_get_osc_state(eng, 1, osc_m, osc_g, osc_c);
+    for (i = 0; i < DRONE_OSC_PER_VOICE; i++)
+        if (osc_g[i] > 0.05f && osc_m[i] < root)
+            root = osc_m[i];
+    f0 = pget(DP_TUNE_REF) * fm_exp2f((root - 69.0f) / 12.0f);
+    for (i = 0; i < 112; i++) {         /* the formants' curve over 50 Hz .. 6 kHz */
+        float f = 50.0f * fm_exp2f((float)i / 111.0f * 6.9f), s = 0.0f, db;
+        int32_t yy;
+        for (k = 0; k < 5; k++) {
+            float r = f / hz[k] - hz[k] / f;
+            if (hz[k] > 0.0f)
+                s += amp[k] / fm_sqrtf(1.0f + q[k] * q[k] * r * r);
+        }
+        db = 20.0f * fm_log2f(s > 1e-4f ? s : 1e-4f) * 0.30103f;
+        yy = 60 - (int32_t)((db + 42.0f) * 1.25f);
+        yy = clamp(yy, 6, 60);
+        x = 8 + i * 2;
+        if (on && i)
+            cv_line(px, py, x, yy, K_B);
+        px = x;
+        py = yy;
+    }
+    if (root < 200.0f)                   /* B's overtones, as tall as the formants let them through */
+        for (k = 1; f0 * (float)k < 6000.0f; k++) {
+            float f = f0 * (float)k, s = 0.0f, db;
+            int32_t yy;
+            if (f < 50.0f)
+                continue;
+            for (i = 0; i < 5; i++) {
+                float r = f / hz[i] - hz[i] / f;
+                s += amp[i] / fm_sqrtf(1.0f + q[i] * q[i] * r * r);
+            }
+            db = 20.0f * fm_log2f(s > 1e-4f ? s : 1e-4f) * 0.30103f;
+            yy = on ? clamp(60 - (int32_t)((db + 42.0f) * 1.25f), 6, 60) : 40;
+            x = 8 + (int32_t)(fm_log2f(f / 50.0f) / 6.9f * 222.0f);
+            cv_rect(x, yy, 1, 61 - yy, on ? RGB(60, 130, 134) : K_LINE);
+        }
+    /* the morph: vowel 1, the mix, vowel 2 */
+    mix = drone_get_effective(eng, VB(DV_VMIX));
+    cv_rect(8, 66, 26, 26, on ? K_B : K_LINE);
+    text_c(21, 71, &FONT_B, VOWEL_N[ival(drone_get_effective(eng, VB(DV_VOWEL1)))], K_BG);
+    cv_rect(206, 66, 26, 26, on ? K_B : K_LINE);
+    text_c(219, 71, &FONT_B, VOWEL_N[ival(drone_get_effective(eng, VB(DV_VOWEL2)))], K_BG);
+    cv_rect(42, 78, 156, 1, K_LINE);
+    x = 42 + (int32_t)(mix * 156.0f);
+    for (i = 0; i < 7; i++)
+        cv_rect(x - i, 78 - 6 + i, 2 * i + 1, 1, K_TEXT), cv_rect(x - i, 78 + 6 - i, 2 * i + 1, 1, K_TEXT);
+    if (!on)
+        text_c(120, 24, &FONT_B, "VOWEL OFF", K_DIM);
+}
+
+/* the LFO: one cycle of its shape at its depth, a dot where it is; RANDOM draws the cycle as it goes */
+static float lfo_trace[96];
+static int lfo_last = -1;
+static float lfo_lastv;
+
+static void lfo_record(void)
+{
+    float ph = drone_get_lfo_phase(eng), v = drone_get_lfo(eng);
+    int b = (int)(ph * 96.0f), s, steps;
+    if (b > 95)
+        b = 95;
+    if (lfo_last >= 0 && b != lfo_last) {
+        steps = b - lfo_last;
+        if (steps < 0)
+            steps += 96;
+        if (steps < 48)
+            for (s = 1; s <= steps; s++)
+                lfo_trace[(lfo_last + s) % 96] = lfo_lastv + (v - lfo_lastv) * (float)s / (float)steps;
+    }
+    lfo_trace[b] = v;
+    lfo_last = b;
+    lfo_lastv = v;
+}
+
+static void pic_lfo(void)
+{
+    int shape = ival(pget(DP_LFO_SHAPE)), i, n = 0;
+    float depth = pget(DP_LFO_DEPTH), ph = drone_get_lfo_phase(eng), v = drone_get_lfo(eng);
+    float d = depth > 0.04f ? depth : 0.04f;
+    int32_t px = 0, py = 0, x, y;
+    char t[24];
+    cv_rect(8, 50, 224, 1, K_LINE);
+    for (i = 0; i < 96; i++) {
+        float s = shape == 3 ? lfo_trace[i] : drone_lfo_shape(shape, (float)i / 95.0f);
+        x = 10 + i * 220 / 95;
+        y = 50 - (int32_t)(s * d * 38.0f);
+        if (i && !(shape == 3 && (float)i / 95.0f > ph && (float)i / 95.0f < ph + 0.06f))
+            cv_line(px, py, x, y, K_LFO);
+        px = x;
+        py = y;
+    }
+    x = 10 + (int32_t)(ph * 220.0f);
+    cv_rect(x, 6, 1, DISP_H - 12, K_LINE);
+    y = 50 - (int32_t)(v * d * 38.0f);
+    disc(x, y, 3, K_TEXT);
+    for (i = 0; i < DP_COUNT; i++)       /* how many knobs the LFO moves */
+        if (drone_get_mod(eng, i) != 0.0f)
+            n++;
+    tint(n, t);
+    tcat(t, n == 1 ? " KNOB" : " KNOBS");
+    cv_text(10, 6, &FONT_XS, t, K_GRAY);
+    cv_text(10, DISP_H - 18, &FONT_XS, "HOLD LFO + TURN A KNOB", K_DIM);
+}
+
+static void pic_fx(void)
+{
+    float decay = 2.0f * fm_powf(20.0f, pget(DP_REV_DECAY)), rv = pget(DP_REVERB);
+    int i;
+    int32_t px = 0, py = 0;
+    for (i = 0; i < 112; i++) {          /* the reverb's tail over 20 s */
+        float t = (float)i / 111.0f * 20.0f, db = -60.0f * t / decay;
+        int32_t x = 8 + i * 2, y = 12 - (int32_t)(db * 0.9f * (0.3f + 0.7f * rv));
+        y = clamp(y, 8, 64);
+        cv_rect(x, y, 2, 66 - y, RGB(56, 36, 34));
+        if (i)
+            cv_line(px, py, x, y, K_FX);
+        px = x;
+        py = y;
+    }
+    /* the output, left and right */
+    cv_rect(10, 74, (int32_t)(ui.meter_l * 220.0f), 7, K_A);
+    cv_rect(10, 85, (int32_t)(ui.meter_r * 220.0f), 7, K_B);
+}
+
+static void pic_scale(void)
+{
+    static const int WHITE[7] = {0, 2, 4, 5, 7, 9, 11}, BLACK[5] = {1, 3, 6, 8, 10};
+    static const int BX[5] = {1, 2, 4, 5, 6};          /* the white key each black one follows */
+    uint32_t sc = scale_pcs(), ca = chord_pcs(0), cb = chord_pcs(1);
+    int key = ival(pget(DP_KEY)), i;
+    for (i = 0; i < 7; i++) {
+        int pc = WHITE[i];
+        int32_t x = 15 + i * 30;
+        cv_rect(x, 10, 28, 80, sc >> pc & 1u ? RGB(205, 205, 210) : RGB(90, 90, 98));
+        if (pc == key)
+            cv_rect(x + 4, 70, 20, 4, K_SCALE);
+        if (ca >> pc & 1u)
+            disc(x + 9, 82, 3, K_A);
+        if (cb >> pc & 1u)
+            disc(x + 19, 82, 3, K_B);
+    }
+    for (i = 0; i < 5; i++) {
+        int pc = BLACK[i];
+        int32_t x = 15 + BX[i] * 30 - 9;
+        cv_rect(x, 10, 18, 48, sc >> pc & 1u ? RGB(70, 70, 80) : RGB(24, 24, 30));
+        if (pc == key)
+            cv_rect(x + 3, 42, 12, 3, K_SCALE);
+        if (ca >> pc & 1u)
+            disc(x + 5, 52, 2, K_A);
+        if (cb >> pc & 1u)
+            disc(x + 13, 52, 2, K_B);
+    }
+}
+
+static void global_value(int r, char *t)
+{
+    if (r == -1)
+        tint(max_layers, t);
+    else if (r == -2) {
+        tint(ui.cpu, t);
+        tcat(t, "%");
+    } else
+        param_text(r, pget(r), t);
+}
+
+static const char *global_label(int r)
+{
+    if (r == -1)
+        return "SWARM LAYERS";
+    if (r == -2)
+        return "CPU";
+    if (r == VB(DV_LOWS))
+        return "LOWS (VOICE B)";
+    if (r == DP_SPEED)
+        return "MOTION SPEED";
+    if (r == DP_VOICE_SIZE)
+        return "VOICE SIZE";
+    return param_label(r);
+}
+
+static void pic_global(void)
+{
+    int first = ui.glob - 2, i;
+    char t[24];
+    if (first > NGLOBAL - 5)
+        first = NGLOBAL - 5;
+    if (first < 0)
+        first = 0;
+    for (i = 0; i < 5 && first + i < NGLOBAL; i++) {
+        int r = GLOBAL_ROWS[first + i], on = first + i == ui.glob;
+        int32_t y = 4 + i * 19;
+        float lo = 0.0f, hi = 1.0f, v = 0.0f;
+        if (r >= 0) {
+            drone_param_range(r, &lo, &hi);
+            v = (pget(r) - lo) / (hi - lo);
+        } else if (r == -1) {
+            v = (float)max_layers / (float)DRONE_MAX_LAYERS;
+        } else {
+            v = (float)ui.cpu / 100.0f;
+        }
+        cv_rect(8, y, 224, 17, on ? RGB(44, 44, 54) : K_PANEL);
+        cv_rect(8, y + 15, (int32_t)(v * 224.0f), 2, on ? K_TEXT : K_DIM);
+        cv_text(14, y + 1, &FONT_XS, global_label(r), on ? K_TEXT : K_GRAY);
+        global_value(r, t);
+        cv_text(226 - text_w(&FONT_XS, t), y + 1, &FONT_XS, t, on ? K_TEXT : K_GRAY);
+    }
+}
+
+static void pic_save(void)
+{
+    char t[40];
+    int32_t x = 120 - text_w(&FONT_M, "MMMMMMMMMMMM") / 2, i;
+    tcpy(t, "SLOT ", sizeof t);
+    tint(ui.save_slot + 1, t + 5);
+    cv_text(10, 6, &FONT_B, t, K_YELLOW);
+    if (user.used >> ui.save_slot & 1u) {
+        tcpy(t, "REPLACES ", sizeof t);
+        tcat(t, user.slot[ui.save_slot].name);
+    } else {
+        tcpy(t, "EMPTY SLOT", sizeof t);
+    }
+    cv_text(10, 24, &FONT_XS, t, K_GRAY);
+    /* the name, a box at the cursor */
+    {
+        int32_t cx = x;
+        for (i = 0; i < NAME_LEN - 1; i++) {
+            char ch[2];
+            ch[0] = ui.save_name[i] ? ui.save_name[i] : ' ';
+            ch[1] = 0;
+            if (i == ui.save_cur)
+                cv_rect(cx - 1, 44, 15, 28, RGB(60, 56, 30));
+            if (ui.save_name[i])
+                cv_text(cx, 46, &FONT_M, ch, K_TEXT);
+            cx += 14;
+            if (!ui.save_name[i] && i > ui.save_cur)
+                break;
+        }
+    }
+    text_c(120, DISP_H - 18, &FONT_XS, "PRESS SAVE AGAIN TO SAVE", K_YELLOW);
+}
+
+static void draw_disp(void)
+{
+    uint32_t now = plat_ms();
+    cv_begin(240, DISP_H, K_BG);
+    panel_bg();
+    switch (ui.sec) {
+    case SEC_HOME: pic_home(); break;
+    case SEC_VOICE:
+        switch (ui.vpage[ui.part]) {
+        case 0: pic_pitch(); break;
+        case 1: pic_osc(); break;
+        case 2: pic_filter(); break;
+        default: pic_vowel(); break;
+        }
+        break;
+    case SEC_LFO: pic_lfo(); break;
+    case SEC_FX: pic_fx(); break;
+    case SEC_SCALE: pic_scale(); break;
+    case SEC_GLOBAL: pic_global(); break;
+    case SEC_SAVE: pic_save(); break;
+    default: break;
+    }
+    if (ui.browse >= 0) {                /* PRESETS turned: the preset's name, loaded when the knob rests */
+        char t[24], n[NAME_LEN];
+        cv_rect(14, 18, 212, 64, RGB(30, 30, 38));
+        cv_rect(14, 18, 212, 2, K_TEXT);
+        tcpy(t, ui.browse < nfactory() ? "PRESET " : "USER ", sizeof t);
+        tint(ui.browse < nfactory() ? ui.browse + 1 : ui.browse - nfactory() + 1, t + tlen(t));
+        text_c(120, 26, &FONT_XS, t, K_GRAY);
+        preset_name(ui.browse, n);
+        text_c(120, 44, &FONT_M, n, K_TEXT);
+    } else if (now < ui.flash_until) {   /* a stepped value just changed */
+        int32_t w = text_w(&FONT_L, ui.flash) + 24;
+        cv_rect(120 - w / 2, 28, w, 42, RGB(30, 30, 38));
+        text_c(120, 33, &FONT_L, ui.flash, sec_colour());
+    }
+    cv_blit(0, DISP_Y);
+}
+
+/* --- the knobs ------------------------------------------------------------- */
+static void knob(int32_t cx, int32_t cy, int id, int focus)
+{
+    float lo, hi, v, nv, m, ev;
+    uint16_t c = param_colour(id);
+    char t[20];
+    int32_t px, py, a;
+    drone_param_range(id, &lo, &hi);
+    v = pget(id);
+    nv = (v - lo) / (hi - lo);
+    m = drone_get_mod(eng, id);
+    arc(cx, cy, 19.0f, 0.0f, 1.0f, K_LINE, 3);
+    if (nv > 0.005f)
+        arc(cx, cy, 19.0f, 0.0f, nv, c, 3);
+    if (m != 0.0f || focus) {             /* the LFO's range, and where it is now */
+        float r0 = nv - fm_fabsf(m) * 0.5f, r1 = nv + fm_fabsf(m) * 0.5f;
+        if (focus)
+            arc(cx, cy, 24.0f, 0.0f, 1.0f, RGB(56, 40, 74), 1);
+        if (m != 0.0f) {
+            arc(cx, cy, 24.0f, r0 < 0.0f ? 0.0f : r0, r1 > 1.0f ? 1.0f : r1, K_LFO, 2);
+            ev = (drone_get_effective(eng, id) - lo) / (hi - lo);
+            a = clamp((int32_t)(ev * (ARC_N - 1) + 0.5f), 0, ARC_N - 1);
+            disc(cx + (int32_t)(arc_c[a] * 24.0f), cy + (int32_t)(arc_s[a] * 24.0f), 2, K_TEXT);
+        }
+    }
+    disc(cx, cy, 14, RGB(40, 40, 48));
+    disc(cx, cy, 12, RGB(28, 28, 34));
+    a = clamp((int32_t)(nv * (ARC_N - 1) + 0.5f), 0, ARC_N - 1);
+    px = cx + (int32_t)(arc_c[a] * 12.0f);
+    py = cy + (int32_t)(arc_s[a] * 12.0f);
+    cv_line(cx + (int32_t)(arc_c[a] * 3.0f), cy + (int32_t)(arc_s[a] * 3.0f), px, py, K_TEXT);
+    text_c(cx, 50, &FONT_XS, param_label(id), K_TEXT);
+    if (focus && m != 0.0f) {
+        tint(ival(m * 100.0f), t);
+        tcat(t, "%");
+    } else {
+        param_text(id, v, t);
+    }
+    {                                     /* a long value (FIFTH+8VA) in the small face, kept on the screen */
+        const felucca_font_t *f = text_w(&FONT_S, t) > 56 ? &FONT_XS : &FONT_S;
+        int32_t w = text_w(f, t), x = cx - w / 2;
+        x = x < 1 ? 1 : x + w > 239 ? 239 - w : x;
+        cv_text(x, f == &FONT_S ? 66 : 68, f, t, focus ? K_LFO : c);
+    }
+}
+
+static void draw_deck(void)
+{
+    int i;
+    char t[32];
+    cv_begin(240, DECK_H, K_BG);
+    if (ui.sec == SEC_GLOBAL) {           /* the row SELECT picked, big: any knob changes it */
+        int r = GLOBAL_ROWS[ui.glob];
+        text_c(120, 8, &FONT_XS, global_label(r), K_GRAY);
+        global_value(r, t);
+        text_c(120, 24, &FONT_L, t, K_TEXT);
+        text_c(120, 70, &FONT_XS, r == -2 ? "THE AUDIO LOAD" : "SELECT: ROW   KNOBS: VALUE", K_DIM);
+    } else if (ui.sec == SEC_SAVE) {
+        static const char *const L[3] = {"SLOT", "CURSOR", "LETTER"};
+        for (i = 0; i < 3; i++) {
+            if (i == 0)
+                tint(ui.save_slot + 1, t);
+            else if (i == 1)
+                tint(ui.save_cur + 1, t);
+            else {
+                t[0] = ui.save_name[ui.save_cur] && ui.save_name[ui.save_cur] != ' ' ? ui.save_name[ui.save_cur] : '_';
+                t[1] = 0;
+            }
+            text_c(30 + i * 60, 14, &FONT_M, t, K_YELLOW);
+            text_c(30 + i * 60, 50, &FONT_XS, L[i], K_TEXT);
+        }
+        text_c(210, 50, &FONT_XS, "K1-K3", K_DIM);
+    } else {
+        for (i = 0; i < 4; i++) {
+            int id = knob_id(i);
+            if (id >= 0)
+                knob(30 + i * 60, 24, id, ui.lfo_down != 0);
+        }
+    }
+    cv_blit(0, DECK_Y);
+}
+
+static int page_moves(void)              /* a knob on this page that the LFO moves */
+{
+    int i;
+    if (pget(DP_LFO_DEPTH) <= 0.0f)
+        return 0;
+    for (i = 0; i < 4; i++) {
+        int id = knob_id(i);
+        if (id >= 0 && drone_get_mod(eng, id) != 0.0f)
+            return 1;
+    }
+    return 0;
+}
+
+static int disp_animates(void)
+{
+    if (ui.sec == SEC_HOME || ui.sec == SEC_LFO || ui.sec == SEC_FX)
+        return 1;
+    if (ui.sec == SEC_VOICE)
+        return ui.vpage[ui.part] != 2 || page_moves();
+    return 0;
+}
+
+void app_ui_init(void)
+{
+    int i;
+    for (i = 0; i < ARC_N; i++) {
+        float a = (135.0f + 270.0f * (float)i / (float)(ARC_N - 1)) * 0.0174532925f;
+        arc_c[i] = fm_cosf(a);
+        arc_s[i] = fm_sinf(a);
+    }
+    ui.browse = -1;
+    lcd_fill(0, 0, 240, 240, K_BG);
+    redraw_all();
+    if (!eng)
+        app_say("NO ENGINE", "MEMORY");
+}
+
+static void speak(void)
+{
+    if (ann_on() && ann_where())
+        ann_say(APP_NAME, 0, ANN_NOW);
+    ann_tick(plat_ms());
+}
+
+/* the CPU guard: fewer swarm layers while the render is near its budget, back up when there is room */
+static void cpu_guard(uint32_t now)
+{
+    int layers = drone_get_max_layers(eng);
+    if (now - ui.cpu_at < 500u)
+        return;
+    ui.cpu_at = now;
+    ui.cpu = (int)plat_cpu_pct();
+    if (ui.cpu > 88) {
+        ui.cpu_lo = 0;
+        if (++ui.cpu_hi >= 2 && layers > 2) {
+            drone_set_max_layers(eng, layers - 1);
+            ui.cpu_hi = 0;
+        }
+    } else if (ui.cpu < 65 && layers < max_layers) {
+        ui.cpu_hi = 0;
+        if (++ui.cpu_lo >= 8) {
+            drone_set_max_layers(eng, layers + 1);
+            ui.cpu_lo = 0;
+        }
+    } else {
+        ui.cpu_hi = ui.cpu_lo = 0;
+    }
+    if (drone_get_max_layers(eng) > max_layers)
+        drone_set_max_layers(eng, max_layers);
+    if (ui.sec == SEC_GLOBAL)
+        ui.disp = 1;
+}
+
+void app_frame(void)
+{
+    uint32_t now = plat_ms();
+    static uint32_t last_master;
+    float p;
+    if (!eng)
+        return;
+    input();
+    speak();
+    drone_idle(eng, 2);                  /* a voice's wavetable, rebuilt after its WAVE changed */
+    lfo_record();
+    cpu_guard(now);
+
+    /* PRESETS rests: the preset loads */
+    if (ui.browse >= 0 && now - ui.browse_at > 400u) {
+        preset_load(ui.browse);
+        ui.browse = -1;
+        redraw_all();
+        app_say("PRESET", cur_name);
+    }
+    /* the drone switched off and silent: its sound kept (a flash write mutes the audio for a moment) */
+    if (ui.off_at && now - ui.off_at > 3000u) {
+        ui.off_at = 0;
+        if (unsaved)
+            settings_save();
+    }
+    /* the meter */
+    p = drone_get_peak(eng);
+    ui.meter = p > ui.meter ? p : ui.meter * 0.85f;
+    ui.meter_l += ((p > ui.meter_l ? p : 0.0f) - ui.meter_l) * 0.2f;
+    ui.meter_r = ui.meter_l;
+    if (plat_master() / 64u != last_master) {
+        last_master = plat_master() / 64u;
+        ui.top = 1;
+    }
+    if (ui.msg_until && now >= ui.msg_until) {
+        ui.msg_until = 0;
+        ui.top = 1;
+    }
+    if (ui.flash_until && now >= ui.flash_until) {
+        ui.flash_until = 0;
+        ui.disp = 1;
+    }
+    leds();
+
+    /* one strip a frame at most: the knobs first (they answer the hand), then the picture, then the header */
+    if (ui.deck || (page_moves() && now - ui.deck_at > 66u)) {
+        ui.deck = 0;
+        ui.deck_at = now;
+        draw_deck();
+    } else if (ui.disp || (disp_animates() && now - ui.disp_at > 50u)) {
+        ui.disp = 0;
+        ui.disp_at = now;
+        draw_disp();
+    } else if (ui.top || now - ui.top_at > 80u) {
+        ui.top = 0;
+        ui.top_at = now;
+        draw_top();
+    }
+}
+
+#ifdef PLAT_HOST
+int app_expect(const char *what, int *got)
+{
+    if (!strcmp(what, "key"))
+        *got = ival(pget(DP_KEY));
+    else if (!strcmp(what, "scale"))
+        *got = ival(pget(DP_SCALE));
+    else if (!strcmp(what, "power"))
+        *got = ival(pget(DP_POWER));
+    else if (!strcmp(what, "sec"))
+        *got = ui.sec;
+    else if (!strcmp(what, "part"))
+        *got = ui.part;
+    else if (!strcmp(what, "page"))
+        *got = ui.vpage[ui.part];
+    else if (!strcmp(what, "preset"))
+        *got = cur_preset;
+    else if (!strcmp(what, "dirty"))
+        *got = dirty;
+    else if (!strcmp(what, "layers"))
+        *got = drone_get_max_layers(eng);
+    else if (!strcmp(what, "wave_b"))
+        *got = ival(pget(VB(DV_WAVE)));
+    else if (!strcmp(what, "oct_a"))
+        *got = ival(pget(VA(DV_OCT)));
+    else if (!strcmp(what, "vowel"))
+        *got = ival(pget(VB(DV_VOWEL_ON)));
+    else if (!strcmp(what, "mod_lpf_a"))     /* LFO amount on voice A's LPF, in % */
+        *got = ival(drone_get_mod(eng, VA(DV_LPF)) * 100.0f);
+    else if (!strcmp(what, "chorus_a"))
+        *got = ival(pget(VA(DV_CHORUS)) * 100.0f);
+    else if (!strcmp(what, "user_used"))
+        *got = (int)user.used;
+    else
+        return 0;
+    return 1;
+}
+#endif

@@ -27,7 +27,7 @@ final class AudioHost {
         let hw = engine.outputNode.outputFormat(forBus: 0)
         let sr = hw.sampleRate > 0 ? hw.sampleRate : 48000
         // Safe: the engine is not rendering yet.
-        drone_set_sample_rate(dsp, sr)
+        drone_set_sample_rate(dsp, Float(sr))
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2) else {
             throw NSError(domain: "DroneSynth", code: 1,

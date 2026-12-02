@@ -1,6 +1,6 @@
 // Spectrum test for artifacts in the chorus and reverb.
 // Voices are low-passed hard, so anything above a few kHz at the output is an artifact.
-// Build: clang -O2 -ffast-math -ISources/DroneDSP/include Tools/spectrum_test.c Sources/DroneDSP/dronedsp.c -o spectrum_test
+// Build: clang -O2 -ffast-math -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_presets.c -o spectrum_test
 #include "dronedsp.h"
 
 #include <math.h>
@@ -69,6 +69,7 @@ static void analyse(const char *name, float chorus, float reverb, double at, dou
     const int sr = 48000;
     DroneEngine *e = drone_create(sr);
     setup(e, chorus, reverb);
+    drone_prepare(e);
     float bl[4096], br[4096];
     long skip = (long)(at * sr);
     while (skip > 0) {

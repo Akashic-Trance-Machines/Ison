@@ -2,4 +2,5 @@
 .build/
 .swiftpm/
 build/
+fm1/build/
 *.wav

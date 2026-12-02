@@ -116,7 +116,7 @@ struct DisplayView: View {
             let r = CGRect(x: pad + CGFloat(v) * (ww + gap), y: wy, width: ww, height: wh)
             frame(&ctx, r)
             let table = m.effective(ids.wave), pos = m.effective(ids.pos)
-            drone_get_wave(Int32(table.rounded()), pos, &wave, Int32(wave.count))
+            drone_get_voice_wave(dsp, Int32(v), pos, &wave, Int32(wave.count))
             let peakW = max(wave.map { abs($0) }.max() ?? 1, 1e-3)
             var path = Path()
             for i in 0..<wave.count {

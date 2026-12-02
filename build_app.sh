@@ -13,7 +13,7 @@ cp "$BIN" "$APP/Contents/MacOS/DroneSynth"
 
 ICONSET="build/AppIcon.iconset"
 if [ ! -f build/AppIcon.icns ]; then
-    swift Tools/make_icon.swift "$ICONSET"
+    swift tools/make_icon.swift "$ICONSET"
     iconutil -c icns "$ICONSET" -o build/AppIcon.icns
     rm -rf "$ICONSET"
 fi

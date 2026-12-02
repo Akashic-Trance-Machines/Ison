@@ -1,39 +1,99 @@
 # 2 Voice Drone Synth
 
-macOS app based on page 3 of `Drone synth.pdf`.
+A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS app, and as firmware for the M-VAVE FM-1 (`fm1/`). Both share the same DSP core (`core/`), so they have the same sound, the same parameters and the same presets.
 
-## Build
+- **Voice A ("continuous swarm")**: up to 30 band-limited wavetable oscillators (5 chord tones × 6 swarm layers). Then a 24 dB low-pass filter, drive, volume and chorus.
+- **Voice B ("choir")**: the same oscillators. Each singer has its own vibrato and pitch drift. The voice runs through three "singers", each with a bank of 5 formant filters, and morphs between two vowels. A lows bypass, a low-pass filter, drive, volume and chorus follow.
+- **Master**: an 8-line FDN reverb, volume and a limiter.
+
+| Path | What |
+| --- | --- |
+| `core/` | The shared DSP core. It is float-only and works without libm (`DRONE_NO_LIBM`). All its memory is one block (230 KB at 44.1 kHz). The factory presets are in `drone_presets.c`. |
+| `macos/` | The SwiftUI app and the AVAudioEngine host. |
+| `fm1/` | The FM-1 firmware app, built on [fm1-base](https://github.com/charlesvestal/fm1-base). |
+| `fm1-base/` | fm1-base, as a git submodule (MPL-2.0). |
+| `tools/` | Offline render, spectrum and FM-1 smoke tests, and the icon generator. |
+
+Clone with submodules:
+
+```bash
+git clone --recursive https://github.com/Akashic-Trance-Machines/Drone-Synth
+```
+
+## macOS
 
 ```bash
 ./build_app.sh
 ```
 
-This produces `build/Drone Synth.app`. Only the Command Line Tools are needed (no Xcode).
+This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
 
-## Controls
-
-- Drag a knob up or to the right to turn it. Hold ⇧ for fine steps. Double-click to reset it.
-- Hold ⌥ while dragging, or switch on **ASSIGN**, to set how far the LFO moves that knob. The violet ring shows the range.
+- Drag a knob up or to the right to turn it.
+  - Hold ⇧ for fine steps.
+  - Double-click to reset it.
+- To set how far the LFO moves a knob, hold ⌥ while you drag it, or switch on **ASSIGN**.
 - Space starts and stops the drone. ⌘, opens Settings.
 
-## Signal chain
+## FM-1 firmware
 
-- **Voice A ("continuous swarm")**: 6 swarm layers per chord tone, made of band-limited wavetable oscillators. Then a 24 dB low-pass, drive, volume and chorus.
-- **Voice B ("choir")**: the same oscillators, but each singer has its own vibrato and pitch drift. Three "singers" (left, centre, right) each go through a bank of 5 parallel formant filters. Vowel 1 morphs into vowel 2. Then LPF, drive, volume and chorus.
-- **Lows bypass** (in Settings): everything below the crossover frequency skips the vowel filter.
-- **Master**: both voices go into a long FDN reverb, then volume and a limiter.
+### Build
 
-The **Monks in a Cave** preset follows the recipe from the Vowel Blender video:
-1. Low fundamental on the Vox wave.
+Run these from `fm1-base/`. The device build uses JieLi's toolchain, which runs in Docker on macOS (see fm1-base's README).
+
+```bash
+python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/DRONESYNTH_host
+python3 tools/build.py ../fm1               # the firmware package: fm1/build/DRONESYNTH.fwsc
+python3 tools/fm1_install.py ../fm1/build/DRONESYNTH.fwsc
+```
+
+M-VAVE's own firmware can be put back the same way, with fm1-base's web installer or `fm1_install.py`.
+
+### Panel
+
+| Control | What it does |
+| --- | --- |
+| HOME | Key, scale, preset, and the notes both swarms play. Knobs: CHORD A, CHORD B, VOWEL MIX, REVERB. |
+| EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE. |
+| ENV | Goes straight to voice B's VOWEL page. |
+| LFO | The LFO: shape, speed, depth and motion. To route the LFO, hold LFO and turn any knob: the knob turns how far the LFO moves it. |
+| FX | Chorus A, chorus B, reverb and decay. |
+| SEL | Key, scale, A4 tuning and just intonation. |
+| GLO | The global list: glide, motion, width, volume, voice size, breath, tuning, lows, the CPU guard's swarm layers, and the CPU load. |
+| SAVE | Saves to one of 8 user slots. SELECT or K1 picks the slot, K2 moves the cursor, K3 changes the letter. Press SAVE again to save. |
+| PLAY | Turns the drone on and off. Once it has gone silent, the current sound is kept for the next power-on. |
+| ARP | Turns the vowel filter on and off. |
+| OCT− / OCT+ | Moves both voices an octave. |
+| ALGORITHM | Changes the part's type: a voice's WAVE, the LFO shape, or the scale. On HOME it changes the key. |
+| PRESETS | Browses the factory and user presets. The preset loads when the knob rests. |
+| Keys | Set the key of the drone. Lit keys are the chord's notes; dim keys are the scale. |
+| MASTER | Volume. |
+
+The screen follows Shrub's layout: the section's name and an output meter at the top, then a row of pills, then a picture of what is being edited, then four knobs that KNOB 1–4 turn. A knob the LFO moves has a violet ring and a dot that moves with it.
+
+### Notes
+
+- The FM-1 runs at 44,117.647 Hz in blocks of 256 frames.
+- The engine borrows 236 KB of fm1-base's RAM pool.
+- Bluetooth is off, so its RAM goes to the engine.
+- A CPU guard lowers the number of swarm layers when the audio load passes 88%, and raises it again when there is room. The ceiling is set in GLO.
+- Writing flash mutes the audio for a moment, so the FM-1 never saves while the drone plays. It saves only on SAVE, or after PLAY has silenced the drone.
+
+## The Monks in a Cave recipe
+
+This preset follows the recipe from the Vowel Blender video:
+
+1. A low fundamental on the Vox wave.
 2. A slow random LFO on the vowel MIX.
 3. A lot of reverb.
 4. The lows put back after the vowel filter.
 
-Raise the vowel **RES** to make the overtones (throat singing) come through.
+Raise the vowel **RES** to make the overtones come through.
 
-## Code
+## Tests
 
-- `Sources/DroneDSP/dronedsp.c`: all the DSP, in C, real-time safe.
-- `Sources/DroneSynth/`: the SwiftUI interface and AVAudioEngine host.
-- `Tools/render_test.c`: an offline render and stress test that writes WAV files.
-- `Tools/spectrum_test.c`: checks the chorus and reverb for high-frequency artifacts, measured after 5 s, about 7 min and 25 min of running.
+```bash
+clang -O2 -Icore/include tools/render_test.c core/dronedsp.c core/drone_presets.c -o /tmp/render_test && /tmp/render_test
+clang -O2 -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_presets.c -o /tmp/spectrum_test && /tmp/spectrum_test
+clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include -Ifm1 -Icore/include \
+  tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o /tmp/fm1_smoke && /tmp/fm1_smoke
+```

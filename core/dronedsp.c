@@ -3,34 +3,104 @@
 // Signal flow per voice:
 //   30 wavetable oscillators (5 chord tones x 6 swarm layers)
 //     -> 3 buses (left / centre / right "singers")
-//     -> vowel bank per bus (5 parallel zero-delay band-passes, voice B)
+//     -> vowel bank per bus (5 parallel zero-delay band-passes; lows bypass it)
 //     -> stereo -> 24 dB low-pass -> drive -> volume -> chorus
 // Both voices -> reverb -> master volume -> limiter.
+//
+// Portable: float only, no libm with DRONE_NO_LIBM, one memory block.
+// Each voice owns a band-limited wavetable bank (16 frames x 8 mip levels, int16,
+// 39 KB) that drone_idle() rebuilds when the voice's WAVE changes; the audio side
+// fades the voice out and back in around a rebuild.
 
 #include "dronedsp.h"
 
-#include <math.h>
-#include <stdlib.h>
 #include <string.h>
 
-#define TS 2048
-#define TS_MASK (TS - 1)
-#define PH_SHIFT 21
-#define PH_FRAC_MASK ((1u << PH_SHIFT) - 1u)
-#define PH_FRAC_SCALE (1.0f / (float)(1u << PH_SHIFT))
+// ---------------------------------------------------------------------------
+// Maths
+
+#ifdef DRONE_NO_LIBM
+#include "fastmath.h"
+#define D_SIN fm_sinf
+#define D_COS fm_cosf
+#define D_TAN fm_tanf
+#define D_EXP fm_expf
+#define D_EXP2 fm_exp2f
+#define D_LOG fm_logf
+#define D_POW fm_powf
+#define D_SQRT fm_sqrtf
+#define D_TANH fm_tanhf
+#define D_FLOOR fm_floorf
+#define D_FABS fm_fabsf
+#else
+#include <math.h>
+#define D_SIN sinf
+#define D_COS cosf
+#define D_TAN tanf
+#define D_EXP expf
+#define D_EXP2 exp2f
+#define D_LOG logf
+#define D_POW powf
+#define D_SQRT sqrtf
+#define D_TANH tanhf
+#define D_FLOOR floorf
+#define D_FABS fabsf
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define ST_LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define ST_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+#else
+#define ST_LOAD(p) (*(volatile int *)(p))
+#define ST_STORE(p, v) (*(volatile int *)(p) = (v))
+#endif
+
+#define PI_F 3.14159265358979f
+#define TWO_PI_F 6.28318530717959f
+
+static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+static inline int d_round(float x) { return (int)D_FLOOR(x + 0.5f); }
+
+static float d_atan(float x)
+{
+    int inv = 0;
+    float s = 1.0f;
+    if (x < 0.0f) {
+        x = -x;
+        s = -1.0f;
+    }
+    if (x > 1.0f) {
+        x = 1.0f / x;
+        inv = 1;
+    }
+    float x2 = x * x;
+    float r = x * (0.9998660f + x2 * (-0.3302995f + x2 * (0.1801410f + x2 * (-0.0851330f + x2 * 0.0208351f))));
+    if (inv) r = 0.5f * PI_F - r;
+    return s * r;
+}
+
+// ---------------------------------------------------------------------------
+// Sizes
+
 #define NT DRONE_NUM_WAVES
-#define NL 10
-#define NF 16
-#define MAXH 512
+#define NF 16      // wavetable frames (position)
+#define NL 8       // mip levels
+#define MAXH 128   // harmonics in level 0
+#define SIN_N 512
 #define NTONES 5
-#define NUNI 6
+#define NUNI DRONE_MAX_LAYERS
 #define NOSC (NTONES * NUNI)
 #define NBUS 3
 #define NFORM DRONE_NUM_FORMANTS
 #define CTRL 32
 #define RV_N 8
-#define PI_F 3.14159265358979f
-#define TWO_PI_F 6.28318530717959f
+
+static const int LV_BITS[NL] = {9, 8, 7, 6, 6, 6, 6, 6};       // table size 2^bits
+static const int LV_HARM[NL] = {128, 64, 32, 16, 8, 4, 2, 1};
+static const int LV_OFF[NL] = {0, 513, 770, 899, 964, 1029, 1094, 1159};
+#define FRAME_LEN 1224                                         // sum of (size + 1)
+#define BANK_LEN (NF * FRAME_LEN)
 
 // ---------------------------------------------------------------------------
 // Musical tables
@@ -60,7 +130,7 @@ static const int CHORD_DEG[DRONE_NUM_CHORDS][NTONES] = {
     {0, 3, 4, 0, 0}, // sus4
     {0, 2, 4, 5, 0}, // 6th
     {0, 2, 4, 6, 0}, // 7th
-    {0, 3, 4, 6, 0}, // sus7
+    {0, 3, 4, 6, 0}, // 7sus4
     {0, 2, 4, 8, 0}, // add9
     {0, 2, 4, 6, 8}, // 9th
     {0, 3, 6, 9, 0}, // quartal
@@ -113,11 +183,16 @@ static const float W_T[NTONES] = {0.0f, 1.0f, 0.0f, 1.0f, 1.5f};
 static const int BUS_U[NUNI] = {1, 0, 2, 0, 2, 1};
 static const float BUS_SIZE[NBUS] = {0.95f, 1.0f, 1.06f};
 
-// ---------------------------------------------------------------------------
-// Helpers
+// Reverb geometry (seconds).
+static const float RV_LEN[RV_N] = {0.0323f, 0.0403f, 0.0503f, 0.0598f, 0.0728f, 0.0854f, 0.0989f, 0.1120f};
+static const float AP_LEN[2][4] = {{0.0047f, 0.0036f, 0.0127f, 0.0093f}, {0.0051f, 0.0033f, 0.0119f, 0.0101f}};
+static const float RV_MOD_HZ[4] = {0.11f, 0.17f, 0.23f, 0.31f};
+#define RV_MOD_S 0.0007f
+#define PRE_S 0.02f
+#define CH_MAX_S 0.024f
 
-static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
-static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+// ---------------------------------------------------------------------------
+// Random
 
 static inline uint32_t xs32(uint32_t *s)
 {
@@ -128,19 +203,6 @@ static inline uint32_t xs32(uint32_t *s)
     return *s = x;
 }
 static inline float frand(uint32_t *s) { return (float)(xs32(s) >> 8) * (1.0f / 16777216.0f); }
-
-// Read a circular buffer `d` samples behind write index `w` (linear interpolation).
-// Integer index + separate fraction: exact no matter how long the engine runs.
-// (A float read position like (float)w - d loses its fraction once w passes 2^24,
-// which made the chorus and reverb whine after a few minutes.)
-static inline float read_frac(const float *b, int mask, int w, float d)
-{
-    int di = (int)d;
-    float f = d - (float)di;
-    int i = w - di;
-    float a = b[i & mask];
-    return a + f * (b[(i - 1) & mask] - a);
-}
 static inline float frands(uint32_t *s) { return frand(s) * 2.0f - 1.0f; }
 
 // Smooth random movement in roughly -1..1.
@@ -163,128 +225,7 @@ static inline float wander_tick(Wander *w, uint32_t *rng, float dt, float rate)
 }
 
 // ---------------------------------------------------------------------------
-// Wavetables: NT tables x NL band-limited levels x NF frames x (TS + 1) samples
-
-static float *gT = NULL;
-static float gSin[TS];
-#define TBL(t, l, f) (gT + ((((size_t)(t)*NL + (size_t)(l)) * NF + (size_t)(f)) * (TS + 1)))
-
-static void gen_coefs(int table, float p, float *c, float *s)
-{
-    memset(c, 0, sizeof(float) * (MAXH + 1));
-    memset(s, 0, sizeof(float) * (MAXH + 1));
-    switch (table) {
-    case 0: { // CLASSIC: sine -> triangle -> saw -> square -> narrow pulse
-        float x = p * 4.0f;
-        int seg = (int)x;
-        if (seg > 3) seg = 3;
-        float fr = x - (float)seg;
-        if (seg < 3) {
-            for (int k = 1; k <= MAXH; k++) {
-                int odd = k & 1;
-                float key[4];
-                key[0] = (k == 1) ? 0.7f : 0.0f;
-                key[1] = odd ? ((((k - 1) / 2) & 1) ? -0.81f : 0.81f) / (float)(k * k) : 0.0f;
-                key[2] = (odd ? 0.6366f : -0.6366f) / (float)k;
-                key[3] = odd ? 0.6366f / (float)k : 0.0f;
-                s[k] = lerpf(key[seg], key[seg + 1], fr);
-            }
-        } else {
-            float d = 0.5f - 0.42f * fr;
-            for (int k = 1; k <= MAXH; k++) {
-                float a = TWO_PI_F * (float)k * d;
-                c[k] = sinf(a) / (PI_F * (float)k);
-                s[k] = (1.0f - cosf(a)) / (PI_F * (float)k);
-            }
-        }
-        break;
-    }
-    case 1: { // ORGAN: drawbar-like partials fading in
-        static const int P[13] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32};
-        float a = 1.0f + p * 12.0f;
-        for (int j = 0; j < 13; j++) {
-            float g = clampf(a - (float)j, 0.0f, 1.0f) / sqrtf(1.0f + 0.6f * (float)j);
-            s[P[j]] = (j & 1) ? -g : g;
-        }
-        break;
-    }
-    case 2: { // VOX: glottal buzz, soft/breathy -> pressed. Every harmonic is
-              // present (no spectral zeros) so a formant always finds an overtone.
-        float kc = 1.5f * exp2f(p * 6.0f);
-        for (int k = 1; k <= MAXH; k++) {
-            float r = (float)k / kc;
-            float a = 1.0f / ((float)k * sqrtf(1.0f + r * r));
-            float ph = -atanf(r);
-            c[k] = a * sinf(ph);
-            s[k] = a * cosf(ph);
-        }
-        break;
-    }
-    case 3: { // REED: harmonium -> buzzing tanpura
-        float cen = 3.0f + 13.0f * p, amp = 1.5f + 5.0f * p, wid = 1.5f + 3.5f * p;
-        for (int k = 1; k <= MAXH; k++) {
-            float d = ((float)k - cen) / wid;
-            float a = (1.0f + amp * expf(-d * d)) / (float)k;
-            if (!(k & 1)) a *= 0.7f;
-            s[k] = a;
-        }
-        break;
-    }
-    default: { // GLASS: sparse partial sets
-        static const int A[] = {1, 2, 4, 8, 16, 32};
-        static const int B[] = {1, 3, 9, 27, 2, 6, 18};
-        static const int C[] = {1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31};
-        float x = p * 3.0f;
-        float wa = clampf(1.0f - x, 0.0f, 1.0f);
-        float wb = clampf(1.0f - fabsf(x - 1.0f), 0.0f, 1.0f);
-        float wc = clampf(1.0f - fabsf(x - 2.0f), 0.0f, 1.0f);
-        float wd = clampf(x - 2.0f, 0.0f, 1.0f);
-        for (unsigned i = 0; i < sizeof(A) / sizeof(int); i++) s[A[i]] += wa / sqrtf((float)A[i]);
-        for (unsigned i = 0; i < sizeof(B) / sizeof(int); i++) s[B[i]] += wb / sqrtf((float)B[i]);
-        for (unsigned i = 0; i < sizeof(C) / sizeof(int); i++) s[C[i]] += wc / sqrtf((float)C[i]);
-        for (int k = 1; k <= 41; k += 2) s[k] += wd / sqrtf((float)k);
-        break;
-    }
-    }
-}
-
-static void build_tables(void)
-{
-    if (gT) return;
-    float *tbl = (float *)malloc(sizeof(float) * (size_t)NT * NL * NF * (TS + 1));
-    for (int i = 0; i < TS; i++) gSin[i] = (float)sin(2.0 * M_PI * (double)i / (double)TS);
-    gT = tbl;
-
-    float c[MAXH + 1], s[MAXH + 1];
-    float buf[TS];
-    for (int t = 0; t < NT; t++) {
-        for (int f = 0; f < NF; f++) {
-            gen_coefs(t, (float)f / (float)(NF - 1), c, s);
-            double e = 0.0;
-            for (int k = 1; k <= MAXH; k++) e += 0.5 * ((double)c[k] * c[k] + (double)s[k] * s[k]);
-            float scale = e > 1e-12 ? 0.3f / (float)sqrt(e) : 0.0f;
-            memset(buf, 0, sizeof(buf));
-            for (int L = NL - 1; L >= 0; L--) {
-                int hi = MAXH >> L;
-                int lo = (L == NL - 1) ? 1 : (MAXH >> (L + 1)) + 1;
-                for (int k = lo; k <= hi; k++) {
-                    float ck = c[k] * scale, sk = s[k] * scale;
-                    if (ck == 0.0f && sk == 0.0f) continue;
-                    for (int n = 0; n < TS; n++) {
-                        int idx = (k * n) & TS_MASK;
-                        buf[n] += sk * gSin[idx] + ck * gSin[(idx + TS / 4) & TS_MASK];
-                    }
-                }
-                float *dst = TBL(t, L, f);
-                memcpy(dst, buf, sizeof(buf));
-                dst[TS] = buf[0];
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Building blocks
+// State
 
 typedef struct {
     uint32_t phase, inc;
@@ -297,19 +238,19 @@ typedef struct {
 } Osc;
 
 typedef struct {
-    float ic1, ic2, a1, a2, a3, gain;
+    float ic1, ic2, a1, a2, a3;
 } Svf;
 
 typedef struct {
     float *b[2];
-    int mask, w;
+    int size, w;
     float ph[3];
     float dPrev[3];
 } Chorus;
 
 typedef struct {
     float *buf[RV_N];
-    int mask, w;
+    int size[RV_N], w[RV_N];
     float len[RV_N];
     float g[RV_N];
     float lp[RV_N];
@@ -321,11 +262,20 @@ typedef struct {
     float damp, outGain;
 } Reverb;
 
+enum { BANK_READY = 0, BANK_FADING, BANK_BUILD };
+
 typedef struct {
     Osc osc[NOSC];
     int choir;
-    int table, tableNext;
-    float tableX;
+    // wavetable bank
+    int16_t *bank;
+    float frameGain[NF];
+    int bankWave;          // wave in the bank (-1 none)
+    int bankState;         // BANK_*: written with release, read with acquire
+    int buildWave;         // wave the audio side asks for
+    int buildingWave;      // wave the idle side is building
+    int buildFrame;
+    float waveGain;
     float norm, act;
     // vowel
     float vLogF[2][NFORM], vDb[2][NFORM], vLogBw[2][NFORM];
@@ -343,18 +293,32 @@ typedef struct {
 } Voice;
 
 struct DroneEngine {
-    double sr;
+    float sr, invSr, maxSr;
+    size_t memSize;
+    uint8_t *audioMem;     // start of the rate-dependent buffers
+    float *scratch;        // wavetable building
     float p[DP_COUNT], mod[DP_COUNT], eff[DP_COUNT], sm[DP_COUNT];
     int smInit;
-    double lfoPhase;
+    float lfoPhase;
     float lfoVal, driftA, driftB;
     uint32_t rng;
+    int maxLayers;
     Voice voice[2];
     Reverb rev;
     float masterPrev, power;
     float dcX[2], dcY[2], limEnv;
     float peak;
 };
+
+static float gSin[SIN_N];
+static int gSinInit;
+
+static void sin_init(void)
+{
+    if (gSinInit) return;
+    for (int i = 0; i < SIN_N; i++) gSin[i] = D_SIN(TWO_PI_F * (float)i / (float)SIN_N);
+    gSinInit = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Parameter metadata
@@ -404,46 +368,246 @@ int drone_chord_semitones(int scale, int chord, int *out)
 }
 
 // ---------------------------------------------------------------------------
-// Allocation
+// Wavetables
 
-static int next_pow2(int n)
+// Harmonic amplitudes (cos c[k], sin s[k]) of a frame at position p (0..1).
+static void gen_coefs(int table, float p, float *c, float *s)
 {
-    int p = 1;
-    while (p < n) p <<= 1;
-    return p;
+    memset(c, 0, sizeof(float) * (MAXH + 1));
+    memset(s, 0, sizeof(float) * (MAXH + 1));
+    switch (table) {
+    case 0: { // CLASSIC: sine -> triangle -> saw -> square -> narrow pulse
+        float x = p * 4.0f;
+        int seg = (int)x;
+        if (seg > 3) seg = 3;
+        float fr = x - (float)seg;
+        if (seg < 3) {
+            for (int k = 1; k <= MAXH; k++) {
+                int odd = k & 1;
+                float key[4];
+                key[0] = (k == 1) ? 0.7f : 0.0f;
+                key[1] = odd ? ((((k - 1) / 2) & 1) ? -0.81f : 0.81f) / (float)(k * k) : 0.0f;
+                key[2] = (odd ? 0.6366f : -0.6366f) / (float)k;
+                key[3] = odd ? 0.6366f / (float)k : 0.0f;
+                s[k] = lerpf(key[seg], key[seg + 1], fr);
+            }
+        } else {
+            float d = 0.5f - 0.42f * fr;
+            for (int k = 1; k <= MAXH; k++) {
+                float a = TWO_PI_F * (float)k * d;
+                c[k] = D_SIN(a) / (PI_F * (float)k);
+                s[k] = (1.0f - D_COS(a)) / (PI_F * (float)k);
+            }
+        }
+        break;
+    }
+    case 1: { // ORGAN: drawbar-like partials fading in
+        static const int P[13] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32};
+        float a = 1.0f + p * 12.0f;
+        for (int j = 0; j < 13; j++) {
+            float g = clampf(a - (float)j, 0.0f, 1.0f) / D_SQRT(1.0f + 0.6f * (float)j);
+            s[P[j]] = (j & 1) ? -g : g;
+        }
+        break;
+    }
+    case 2: { // VOX: glottal buzz, soft/breathy -> pressed. Every harmonic present.
+        float kc = 1.5f * D_EXP2(p * 6.0f);
+        for (int k = 1; k <= MAXH; k++) {
+            float r = (float)k / kc;
+            float a = 1.0f / ((float)k * D_SQRT(1.0f + r * r));
+            float ph = -d_atan(r);
+            c[k] = a * D_SIN(ph);
+            s[k] = a * D_COS(ph);
+        }
+        break;
+    }
+    case 3: { // REED: harmonium -> buzzing tanpura
+        float cen = 3.0f + 13.0f * p, amp = 1.5f + 5.0f * p, wid = 1.5f + 3.5f * p;
+        for (int k = 1; k <= MAXH; k++) {
+            float d = ((float)k - cen) / wid;
+            float a = (1.0f + amp * D_EXP(-d * d)) / (float)k;
+            if (!(k & 1)) a *= 0.7f;
+            s[k] = a;
+        }
+        break;
+    }
+    default: { // GLASS: sparse partial sets
+        static const int A[] = {1, 2, 4, 8, 16, 32};
+        static const int B[] = {1, 3, 9, 27, 2, 6, 18};
+        static const int C[] = {1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31};
+        float x = p * 3.0f;
+        float wa = clampf(1.0f - x, 0.0f, 1.0f);
+        float wb = clampf(1.0f - D_FABS(x - 1.0f), 0.0f, 1.0f);
+        float wc = clampf(1.0f - D_FABS(x - 2.0f), 0.0f, 1.0f);
+        float wd = clampf(x - 2.0f, 0.0f, 1.0f);
+        for (unsigned i = 0; i < sizeof(A) / sizeof(int); i++) s[A[i]] += wa / D_SQRT((float)A[i]);
+        for (unsigned i = 0; i < sizeof(B) / sizeof(int); i++) s[B[i]] += wb / D_SQRT((float)B[i]);
+        for (unsigned i = 0; i < sizeof(C) / sizeof(int); i++) s[C[i]] += wc / D_SQRT((float)C[i]);
+        for (int k = 1; k <= 41; k += 2) s[k] += wd / D_SQRT((float)k);
+        break;
+    }
+    }
 }
 
-static void free_buffers(DroneEngine *e)
+// Scratch for building one frame: acc[512] + frame[FRAME_LEN] + c/s[MAXH+1].
+#define SCRATCH_FLOATS (SIN_N + FRAME_LEN + 2 * (MAXH + 1))
+
+// Builds frame f of a wave into the bank (int16, its own gain).
+static void build_frame(int16_t *bank, float *frameGain, int table, int f, float *scratch)
 {
-    for (int v = 0; v < 2; v++)
-        for (int c = 0; c < 2; c++) {
-            free(e->voice[v].ch.b[c]);
-            e->voice[v].ch.b[c] = NULL;
+    float *acc = scratch;
+    float *tmp = acc + SIN_N;
+    float *c = tmp + FRAME_LEN;
+    float *s = c + (MAXH + 1);
+    gen_coefs(table, (float)f / (float)(NF - 1), c, s);
+
+    float e = 0.0f;
+    for (int k = 1; k <= MAXH; k++) e += 0.5f * (c[k] * c[k] + s[k] * s[k]);
+    float scale = e > 1e-12f ? 0.3f / D_SQRT(e) : 0.0f;
+
+    memset(acc, 0, sizeof(float) * SIN_N);
+    int k = 1;
+    for (int L = NL - 1; L >= 0; L--) {
+        for (; k <= LV_HARM[L]; k++) {
+            float ck = c[k] * scale, sk = s[k] * scale;
+            if (ck == 0.0f && sk == 0.0f) continue;
+            for (int n = 0; n < SIN_N; n++) {
+                int idx = (k * n) & (SIN_N - 1);
+                acc[n] += sk * gSin[idx] + ck * gSin[(idx + SIN_N / 4) & (SIN_N - 1)];
+            }
         }
-    Reverb *r = &e->rev;
-    for (int i = 0; i < RV_N; i++) {
-        free(r->buf[i]);
-        r->buf[i] = NULL;
+        int size = 1 << LV_BITS[L], step = SIN_N / size;
+        float *dst = tmp + LV_OFF[L];
+        for (int n = 0; n < size; n++) dst[n] = acc[n * step];
+        dst[size] = dst[0];
     }
+    float peak = 1e-6f;
+    for (int i = 0; i < FRAME_LEN; i++) {
+        float a = D_FABS(tmp[i]);
+        if (a > peak) peak = a;
+    }
+    float q = 32767.0f / peak;
+    int16_t *out = bank + f * FRAME_LEN;
+    for (int i = 0; i < FRAME_LEN; i++) out[i] = (int16_t)d_round(tmp[i] * q);
+    frameGain[f] = peak / 32767.0f;
+}
+
+int drone_idle(DroneEngine *e, int maxFrames)
+{
+    int busy = 0;
+    for (int vi = 0; vi < 2; vi++) {
+        Voice *v = &e->voice[vi];
+        if (ST_LOAD(&v->bankState) != BANK_BUILD) continue;
+        if (v->buildFrame == 0) v->buildingWave = ST_LOAD(&v->buildWave);
+        while (maxFrames > 0 && v->buildFrame < NF) {
+            if (ST_LOAD(&v->buildWave) != v->buildingWave) { // asked for another wave meanwhile
+                v->buildingWave = ST_LOAD(&v->buildWave);
+                v->buildFrame = 0;
+            }
+            build_frame(v->bank, v->frameGain, v->buildingWave, v->buildFrame, e->scratch);
+            v->buildFrame++;
+            maxFrames--;
+        }
+        if (v->buildFrame >= NF) {
+            v->bankWave = v->buildingWave;
+            v->buildFrame = 0;
+            ST_STORE(&v->bankState, BANK_READY);
+        } else {
+            busy = 1;
+        }
+    }
+    return busy;
+}
+
+void drone_prepare(DroneEngine *e)
+{
+    for (int vi = 0; vi < 2; vi++) {
+        Voice *v = &e->voice[vi];
+        int want = d_round(e->p[DP_VOICE_BASE + vi * DV_COUNT + DV_WAVE]);
+        if (v->bankWave != want && ST_LOAD(&v->bankState) == BANK_READY) {
+            v->buildWave = want;
+            v->buildFrame = 0;
+            v->waveGain = 0.0f;
+            ST_STORE(&v->bankState, BANK_BUILD);
+        }
+    }
+    while (drone_idle(e, NF)) {
+    }
+}
+
+void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out, int n)
+{
+    const Voice *v = &e->voice[voice & 1];
+    if (ST_LOAD(&v->bankState) != BANK_READY || v->bankWave < 0) {
+        for (int i = 0; i < n; i++) out[i] = 0.0f;
+        return;
+    }
+    float fp = clampf(pos, 0.0f, 1.0f) * (float)(NF - 1);
+    int fa = (int)fp;
+    if (fa > NF - 2) fa = NF - 2;
+    float fr = fp - (float)fa;
+    const int16_t *a = v->bank + fa * FRAME_LEN + LV_OFF[2], *b = a + FRAME_LEN;
+    float ga = v->frameGain[fa], gb = v->frameGain[fa + 1];
+    int size = 1 << LV_BITS[2];
+    for (int i = 0; i < n; i++) {
+        int idx = (int)((float)i * (float)size / (float)n) & (size - 1);
+        out[i] = lerpf((float)a[idx] * ga, (float)b[idx] * gb, fr);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+
+static size_t align8(size_t x) { return (x + 7u) & ~(size_t)7u; }
+
+typedef struct {
+    uint8_t *p;
+    size_t used, size;
+} Arena;
+
+static void *arena_take(Arena *a, size_t bytes)
+{
+    size_t n = align8(bytes);
+    if (a->used + n > a->size) return 0;
+    void *r = a->p + a->used;
+    a->used += n;
+    return r;
+}
+
+static int rv_line_size(int i, float sr) { return (int)(RV_LEN[i] * sr + RV_MOD_S * sr) + 4; }
+static int ap_size(int c, int a, float sr) { return (int)(AP_LEN[c][a] * sr) | 1; }
+static int pre_size(float sr) { return (int)(PRE_S * sr) + 1; }
+static int ch_size(float sr) { return (int)(CH_MAX_S * sr) + 4; }
+
+static size_t audio_bytes(float sr)
+{
+    size_t n = 0;
+    n += 2 * 2 * align8(sizeof(float) * (size_t)ch_size(sr));
+    for (int i = 0; i < RV_N; i++) n += align8(sizeof(float) * (size_t)rv_line_size(i, sr));
     for (int c = 0; c < 2; c++) {
-        for (int a = 0; a < 4; a++) {
-            free(r->ap[c][a]);
-            r->ap[c][a] = NULL;
-        }
-        free(r->pre[c]);
-        r->pre[c] = NULL;
+        for (int a = 0; a < 4; a++) n += align8(sizeof(float) * (size_t)ap_size(c, a, sr));
+        n += align8(sizeof(float) * (size_t)pre_size(sr));
     }
+    return n;
 }
 
-static void init_dsp(DroneEngine *e, double sr)
+static size_t fixed_bytes(void)
 {
-    static const float RV_LEN[RV_N] = {0.0431f, 0.0537f, 0.0671f, 0.0797f, 0.0971f, 0.1139f, 0.1319f, 0.1493f};
-    static const float AP_LEN[2][4] = {{0.0047f, 0.0036f, 0.0127f, 0.0093f}, {0.0051f, 0.0033f, 0.0119f, 0.0101f}};
-    static const float MOD_HZ[4] = {0.11f, 0.17f, 0.23f, 0.31f};
+    return align8(sizeof(DroneEngine)) + 2 * align8(sizeof(int16_t) * BANK_LEN) + align8(sizeof(float) * SCRATCH_FLOATS);
+}
 
+size_t drone_mem_size(float maxSampleRate) { return fixed_bytes() + audio_bytes(maxSampleRate) + 64; }
+
+// Carves the rate-dependent buffers and resets all audio state.
+static void init_audio(DroneEngine *e, float sr)
+{
     e->sr = sr;
+    e->invSr = 1.0f / sr;
+    Arena a = {e->audioMem, 0, e->memSize - (size_t)(e->audioMem - (uint8_t *)e)};
+    memset(a.p, 0, a.size);
+
     e->smInit = 0;
-    e->lfoPhase = 0.0;
+    e->lfoPhase = 0.0f;
     e->lfoVal = 0.0f;
     e->driftA = e->driftB = 0.0f;
     e->masterPrev = 0.0f;
@@ -454,10 +618,18 @@ static void init_dsp(DroneEngine *e, double sr)
 
     for (int vi = 0; vi < 2; vi++) {
         Voice *v = &e->voice[vi];
+        // keep the wavetable bank across a rate change
+        int16_t *bank = v->bank;
+        float fg[NF];
+        memcpy(fg, v->frameGain, sizeof(fg));
+        int bankWave = v->bankWave, bankState = v->bankState, buildWave = v->buildWave;
         memset(v, 0, sizeof(Voice));
+        v->bank = bank;
+        memcpy(v->frameGain, fg, sizeof(fg));
+        v->bankWave = bankWave;
+        v->bankState = bankState == BANK_FADING ? BANK_READY : bankState;
+        v->buildWave = buildWave;
         v->choir = vi == 1;
-        v->tableX = 1.0f;
-        v->table = v->tableNext = -1;
         v->norm = 1.0f;
         v->rng = 0x9E3779B9u * (uint32_t)(vi + 1);
         for (int i = 0; i < NOSC; i++) {
@@ -474,48 +646,60 @@ static void init_dsp(DroneEngine *e, double sr)
             o->w3.target = frands(&o->rng);
             o->w2.v = o->w2.v2 = frands(&o->rng) * 0.5f;
         }
-        int n = next_pow2((int)(0.05 * sr) + 8);
-        v->ch.mask = n - 1;
-        v->ch.w = 0;
-        for (int c = 0; c < 2; c++) v->ch.b[c] = (float *)calloc((size_t)n, sizeof(float));
-        v->ch.ph[0] = 0.0f;
-        v->ch.ph[1] = 2.1f;
-        v->ch.ph[2] = 4.2f;
-        v->ch.dPrev[0] = 0.011f * (float)sr;
-        v->ch.dPrev[1] = 0.013f * (float)sr;
-        v->ch.dPrev[2] = 0.017f * (float)sr;
+        Chorus *ch = &v->ch;
+        ch->size = ch_size(sr);
+        for (int c = 0; c < 2; c++) ch->b[c] = (float *)arena_take(&a, sizeof(float) * (size_t)ch->size);
+        ch->ph[0] = 0.0f;
+        ch->ph[1] = 2.1f;
+        ch->ph[2] = 4.2f;
+        ch->dPrev[0] = 0.011f * sr;
+        ch->dPrev[1] = 0.013f * sr;
+        ch->dPrev[2] = 0.017f * sr;
     }
 
     Reverb *r = &e->rev;
     memset(r, 0, sizeof(Reverb));
-    int n = next_pow2((int)(0.16 * sr) + 64);
-    r->mask = n - 1;
     for (int i = 0; i < RV_N; i++) {
-        r->buf[i] = (float *)calloc((size_t)n, sizeof(float));
-        r->len[i] = RV_LEN[i] * (float)sr;
+        r->size[i] = rv_line_size(i, sr);
+        r->buf[i] = (float *)arena_take(&a, sizeof(float) * (size_t)r->size[i]);
+        r->len[i] = RV_LEN[i] * sr;
     }
+    r->preLen = pre_size(sr);
     for (int c = 0; c < 2; c++) {
-        for (int a = 0; a < 4; a++) {
-            r->apLen[c][a] = (int)(AP_LEN[c][a] * sr) | 1;
-            r->ap[c][a] = (float *)calloc((size_t)r->apLen[c][a], sizeof(float));
+        for (int k = 0; k < 4; k++) {
+            r->apLen[c][k] = ap_size(c, k, sr);
+            r->ap[c][k] = (float *)arena_take(&a, sizeof(float) * (size_t)r->apLen[c][k]);
         }
-        r->preLen = (int)(0.02 * sr) + 1;
-        r->pre[c] = (float *)calloc((size_t)r->preLen, sizeof(float));
+        r->pre[c] = (float *)arena_take(&a, sizeof(float) * (size_t)r->preLen);
     }
     for (int i = 0; i < 4; i++) {
         r->modPh[i] = 1.3f * (float)i;
-        r->modInc[i] = TWO_PI_F * MOD_HZ[i] / (float)sr;
+        r->modInc[i] = TWO_PI_F * RV_MOD_HZ[i] / sr;
     }
-    r->modDepth = 0.0007f * (float)sr;
-    r->damp = 1.0f - expf(-TWO_PI_F * 5500.0f / (float)sr);
+    r->modDepth = RV_MOD_S * sr;
+    r->damp = 1.0f - D_EXP(-TWO_PI_F * 5500.0f / sr);
     r->outGain = 0.1f;
 }
 
-DroneEngine *drone_create(double sampleRate)
+DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float sampleRate)
 {
-    build_tables();
-    DroneEngine *e = (DroneEngine *)calloc(1, sizeof(DroneEngine));
+    if (sampleRate > maxSampleRate) maxSampleRate = sampleRate;
+    if (!mem || size < drone_mem_size(maxSampleRate)) return 0;
+    sin_init();
+    memset(mem, 0, fixed_bytes());
+    Arena a = {(uint8_t *)mem, 0, size};
+    DroneEngine *e = (DroneEngine *)arena_take(&a, sizeof(DroneEngine));
+    e->memSize = size;
+    e->maxSr = maxSampleRate;
+    for (int vi = 0; vi < 2; vi++) {
+        e->voice[vi].bank = (int16_t *)arena_take(&a, sizeof(int16_t) * BANK_LEN);
+        e->voice[vi].bankWave = -1;
+        e->voice[vi].bankState = BANK_READY;
+    }
+    e->scratch = (float *)arena_take(&a, sizeof(float) * SCRATCH_FLOATS);
+    e->audioMem = a.p + a.used;
     e->rng = 0xC0FFEEu;
+    e->maxLayers = NUNI;
     for (int i = 0; i < DP_COUNT; i++) {
         float lo, hi;
         drone_param_range(i, &lo, &hi);
@@ -527,23 +711,40 @@ DroneEngine *drone_create(double sampleRate)
     e->p[DP_WIDTH] = 0.7f;
     e->p[DP_VOLUME] = 0.7f;
     e->p[DP_SPEED] = 0.5f;
-    init_dsp(e, sampleRate);
+    init_audio(e, sampleRate);
     return e;
 }
 
-void drone_destroy(DroneEngine *e)
-{
-    if (!e) return;
-    free_buffers(e);
-    free(e);
-}
-
-void drone_set_sample_rate(DroneEngine *e, double sampleRate)
+void drone_set_sample_rate(DroneEngine *e, float sampleRate)
 {
     if (sampleRate == e->sr) return;
-    free_buffers(e);
-    init_dsp(e, sampleRate);
+    if (sampleRate > e->maxSr) sampleRate = e->maxSr; // (the block is sized for maxSr)
+    init_audio(e, sampleRate);
 }
+
+#ifndef DRONE_NO_MALLOC
+#include <stdlib.h>
+DroneEngine *drone_create(float sampleRate)
+{
+    float maxSr = sampleRate > 192000.0f ? sampleRate : 192000.0f;
+    size_t n = drone_mem_size(maxSr);
+    void *mem = calloc(1, n);
+    DroneEngine *e = drone_create_in(mem, n, maxSr, sampleRate);
+    if (!e) free(mem);
+    return e;
+}
+
+void drone_destroy(DroneEngine *e) { free(e); }
+#endif
+
+void drone_set_max_layers(DroneEngine *e, int layers)
+{
+    if (layers < 1) layers = 1;
+    if (layers > NUNI) layers = NUNI;
+    e->maxLayers = layers;
+}
+
+int drone_get_max_layers(const DroneEngine *e) { return e->maxLayers; }
 
 void drone_set_param(DroneEngine *e, int id, float value)
 {
@@ -564,27 +765,13 @@ void drone_set_mod(DroneEngine *e, int id, float amount)
 float drone_get_mod(const DroneEngine *e, int id) { return (id < 0 || id >= DP_COUNT) ? 0.0f : e->mod[id]; }
 float drone_get_effective(const DroneEngine *e, int id) { return (id < 0 || id >= DP_COUNT) ? 0.0f : e->eff[id]; }
 float drone_get_lfo(const DroneEngine *e) { return e->lfoVal; }
+float drone_get_lfo_phase(const DroneEngine *e) { return e->lfoPhase; }
 
 float drone_get_peak(DroneEngine *e)
 {
     float p = e->peak;
     e->peak = 0.0f;
     return p;
-}
-
-void drone_get_wave(int table, float pos, float *out, int n)
-{
-    build_tables();
-    table = table < 0 ? 0 : (table >= NT ? NT - 1 : table);
-    float fp = clampf(pos, 0.0f, 1.0f) * (float)(NF - 1);
-    int fa = (int)fp;
-    if (fa > NF - 2) fa = NF - 2;
-    float fr = fp - (float)fa;
-    const float *a = TBL(table, 2, fa), *b = TBL(table, 2, fa + 1);
-    for (int i = 0; i < n; i++) {
-        int idx = (int)((float)i * (float)TS / (float)n) & TS_MASK;
-        out[i] = lerpf(a[idx], b[idx], fr);
-    }
 }
 
 int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gain, float *cents)
@@ -611,47 +798,45 @@ void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, 
 // ---------------------------------------------------------------------------
 // Control rate
 
+float drone_lfo_shape(int shape, float ph)
+{
+    switch (shape) {
+    case 0:
+        return D_SIN(TWO_PI_F * ph);
+    case 1: { // breath: quicker in, slower out
+        float u = ph < 0.4f ? 0.5f - 0.5f * D_COS(PI_F * ph / 0.4f) : 0.5f + 0.5f * D_COS(PI_F * (ph - 0.4f) / 0.6f);
+        return 2.0f * u - 1.0f;
+    }
+    case 2: // shruti box bellows: steady pressure with a dip at each turn
+        return 2.0f * D_SQRT(D_FABS(D_SIN(PI_F * ph))) - 1.0f;
+    default:
+        return 0.0f;
+    }
+}
+
 static void lfo_tick(DroneEngine *e, float dt)
 {
-    float hz = 0.02f * exp2f(e->p[DP_LFO_SPEED] * 9.0f);
-    e->lfoPhase += (double)(hz * dt);
-    if (e->lfoPhase >= 1.0) {
-        e->lfoPhase -= floor(e->lfoPhase);
+    float hz = 0.02f * D_EXP2(e->p[DP_LFO_SPEED] * 9.0f);
+    e->lfoPhase += hz * dt;
+    if (e->lfoPhase >= 1.0f) {
+        e->lfoPhase -= D_FLOOR(e->lfoPhase);
         e->driftA = e->driftB;
         e->driftB = frands(&e->rng);
     }
-    float ph = (float)e->lfoPhase;
-    int shape = (int)lroundf(e->p[DP_LFO_SHAPE]);
-    if (shape == 3) { // drift: smooth random
-        float u = 0.5f - 0.5f * cosf(PI_F * ph);
+    float ph = e->lfoPhase;
+    int shape = d_round(e->p[DP_LFO_SHAPE]);
+    if (shape == 3) { // random: smooth steps
+        float u = 0.5f - 0.5f * D_COS(PI_F * ph);
         e->lfoVal = lerpf(e->driftA, e->driftB, u);
     } else {
         e->lfoVal = drone_lfo_shape(shape, ph);
     }
 }
 
-float drone_lfo_shape(int shape, float ph)
-{
-    switch (shape) {
-    case 0:
-        return sinf(TWO_PI_F * ph);
-    case 1: { // breath: quicker in, slower out
-        float u = ph < 0.4f ? 0.5f - 0.5f * cosf(PI_F * ph / 0.4f) : 0.5f + 0.5f * cosf(PI_F * (ph - 0.4f) / 0.6f);
-        return 2.0f * u - 1.0f;
-    }
-    case 2: // shruti box bellows: steady pressure with a dip at each turn
-        return 2.0f * sqrtf(fabsf(sinf(PI_F * ph))) - 1.0f;
-    default:
-        return 0.0f;
-    }
-}
-
-float drone_get_lfo_phase(const DroneEngine *e) { return (float)e->lfoPhase; }
-
 static void params_tick(DroneEngine *e, float dt)
 {
     float depth = e->p[DP_LFO_DEPTH];
-    float coef = 1.0f - expf(-dt / 0.03f);
+    float coef = 1.0f - D_EXP(-dt / 0.03f);
     for (int id = 0; id < DP_COUNT; id++) {
         float lo, hi;
         drone_param_range(id, &lo, &hi);
@@ -660,7 +845,7 @@ static void params_tick(DroneEngine *e, float dt)
         if (m != 0.0f) x += e->lfoVal * depth * m * 0.5f * (hi - lo);
         x = clampf(x, lo, hi);
         if (drone_param_stepped(id)) {
-            x = roundf(x);
+            x = (float)d_round(x);
             e->eff[id] = x;
             e->sm[id] = x;
         } else {
@@ -674,11 +859,23 @@ static void params_tick(DroneEngine *e, float dt)
 
 static inline void svf_set(Svf *f, float hz, float q, float sr)
 {
-    float g = tanf(PI_F * clampf(hz, 10.0f, 0.45f * sr) / sr);
+    float g = D_TAN(PI_F * clampf(hz, 10.0f, 0.45f * sr) / sr);
     float k = 1.0f / q;
     f->a1 = 1.0f / (1.0f + g * (g + k));
     f->a2 = g * f->a1;
     f->a3 = g * f->a2;
+}
+
+// Read a circular buffer of `size` samples `d` samples behind write index `w`.
+static inline float rd(const float *b, int size, int w, float d)
+{
+    int di = (int)d;
+    float f = d - (float)di;
+    int i = w - di;
+    if (i < 0) i += size;
+    int j = i - 1;
+    if (j < 0) j += size;
+    return b[i] + f * (b[j] - b[i]);
 }
 
 // ---------------------------------------------------------------------------
@@ -689,11 +886,40 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     const int base = DP_VOICE_BASE + vi * DV_COUNT;
     const float *S = e->sm + base;
     const float *E = e->eff + base;
-    const float sr = (float)e->sr;
+    const float sr = e->sr;
     const float invN = 1.0f / (float)n;
 
     float bus[NBUS][CTRL];
     memset(bus, 0, sizeof(bus));
+
+    // ---- wavetable bank: fade out, rebuild (drone_idle), fade in ----------
+    int wantWave = (int)E[DV_WAVE];
+    int bs = ST_LOAD(&v->bankState);
+    float wg0 = v->waveGain, wg1 = wg0;
+    if (bs == BANK_READY) {
+        if (wantWave != v->bankWave) {
+            ST_STORE(&v->bankState, BANK_FADING);
+            bs = BANK_FADING;
+        } else {
+            wg1 = wg0 + dt / 0.04f;
+            if (wg1 > 1.0f) wg1 = 1.0f;
+        }
+    }
+    if (bs == BANK_FADING) {
+        wg1 = wg0 - dt / 0.03f;
+        if (wg1 <= 0.0f) {
+            wg1 = 0.0f;
+            v->buildWave = wantWave;
+            v->buildFrame = 0;
+            ST_STORE(&v->bankState, BANK_BUILD);
+            bs = BANK_BUILD;
+        }
+    } else if (bs == BANK_BUILD) {
+        wg1 = 0.0f;
+        ST_STORE(&v->buildWave, wantWave);
+    }
+    v->waveGain = wg1;
+    int play = bs != BANK_BUILD && v->bankWave >= 0 && (wg0 > 0.0f || wg1 > 0.0f);
 
     // ---- notes ------------------------------------------------------------
     int key = (int)e->eff[DP_KEY];
@@ -704,23 +930,10 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     int ntones = CHORD_N[chord];
     float spread = S[DV_SPREAD], swarm = S[DV_SWARM], fl = S[DV_FLUTTER];
     float detCents = S[DV_DETUNE] * S[DV_DETUNE] * 50.0f;
-    float rateMul = 0.25f * exp2f(e->sm[DP_SPEED] * 4.0f);
+    float rateMul = 0.25f * D_EXP2(e->sm[DP_SPEED] * 4.0f);
     float glide = e->p[DP_GLIDE];
     float tune = e->p[DP_TUNE_REF];
     float layers = swarm * (float)(NUNI - 1);
-
-    // wavetable crossfade
-    int wantTable = (int)E[DV_WAVE];
-    if (v->table < 0) v->table = v->tableNext = wantTable;
-    if (v->tableX >= 1.0f && wantTable != v->table) {
-        v->tableNext = wantTable;
-        v->tableX = 0.0f;
-    }
-    float x0 = v->tableX, x1 = x0;
-    if (x0 < 1.0f) {
-        x1 = x0 + dt / 0.15f;
-        if (x1 > 1.0f) x1 = 1.0f;
-    }
 
     float gt[NOSC];
     float sumsq = 0.0f;
@@ -737,7 +950,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             int shift = 0;
             if (wantActive) {
                 float w = W_U[u] + (u == 0 ? W_T[t] : 0.3f * W_T[t]);
-                shift = oct + (int)lroundf(spread * w);
+                shift = oct + d_round(spread * w);
                 int midi = 36 + key + semis + 12 * shift;
                 while (midi > 100) {
                     midi -= 12;
@@ -771,17 +984,18 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
                 o->semis = semis;
                 o->shift = shift;
                 int ss = shift - oct;
-                o->att = ss > 0 ? powf(0.7f, (float)ss) : powf(0.9f, (float)(-ss));
+                o->att = ss > 0 ? D_POW(0.7f, (float)ss) : D_POW(0.9f, (float)(-ss));
                 o->level = -1;
             }
             float ug = (u == 0) ? 1.0f : 0.85f * clampf(layers - (float)(u - 1), 0.0f, 1.0f);
+            if (u >= e->maxLayers) ug = 0.0f;
             float en = o->env * o->env * (3.0f - 2.0f * o->env);
             float g = o->active ? en * ug * o->att : 0.0f;
             gt[i] = g;
             sumsq += g * g;
         }
     }
-    float normT = 1.0f / sqrtf(sumsq > 1.0f ? sumsq : 1.0f);
+    float normT = 1.0f / D_SQRT(sumsq > 1.0f ? sumsq : 1.0f);
     v->norm += (normT - v->norm) * clampf(dt * 20.0f, 0.0f, 1.0f);
     v->act = sumsq > 1.0f ? 1.0f : sumsq;
 
@@ -793,9 +1007,9 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float w1 = wander_tick(&o->w1, &o->rng, dt, 0.6f * rateMul);
         float w2 = wander_tick(&o->w2, &o->rng, dt, 0.15f * rateMul);
         float w3 = wander_tick(&o->w3, &o->rng, dt, 0.3f * rateMul);
-        float g1 = gt[i] * v->norm;
+        float g1 = gt[i] * v->norm * wg1;
         o->dispGain = gt[i];
-        if (!o->active || (g1 < 1e-5f && o->gPrev < 1e-5f)) {
+        if (!o->active || !play || (g1 < 1e-5f && o->gPrev < 1e-5f)) {
             o->phase += o->inc * (uint32_t)n;
             o->gPrev = g1;
             continue;
@@ -806,66 +1020,51 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             o->vibPh += TWO_PI_F * o->vibRate * dt;
             if (o->vibPh > TWO_PI_F) o->vibPh -= TWO_PI_F;
             cents = detCents * (0.35f * DET_U[u] * sgn + 0.9f * w2) + fl * fl * 22.0f * w1 +
-                    fl * 6.0f * sinf(o->vibPh) * (0.6f + 0.4f * w3);
+                    fl * 6.0f * D_SIN(o->vibPh) * (0.6f + 0.4f * w3);
         } else {
             cents = detCents * DET_U[u] * sgn * (1.0f + 0.11f * (float)t) + fl * fl * 22.0f * w1;
         }
-        float rel = just ? JUST[o->semis % 12] * (float)(1 << (o->semis / 12)) : exp2f((float)o->semis / 12.0f);
-        float hz = tune * exp2f((float)(36 + o->key - 69) / 12.0f) * rel * ldexpf(1.0f, o->shift);
+        float rel = just ? JUST[o->semis % 12] * (float)(1 << (o->semis / 12)) : D_EXP2((float)o->semis / 12.0f);
+        float hz = tune * D_EXP2((float)(36 + o->key - 69 + 12 * o->shift) / 12.0f) * rel;
         if (o->level < 0) {
             float maxH = 0.5f * sr / (hz * 1.15f);
             int L = 0;
-            while (L < NL - 1 && (float)(MAXH >> L) > maxH) L++;
+            while (L < NL - 1 && (float)LV_HARM[L] > maxH) L++;
             o->level = L;
         }
         o->dispMidi = (float)(36 + o->key + o->semis + 12 * o->shift);
         o->dispCents = cents;
-        hz *= exp2f(cents * (1.0f / 1200.0f));
-        o->inc = (uint32_t)((double)hz / e->sr * 4294967296.0);
+        hz *= D_EXP2(cents * (1.0f / 1200.0f));
+        float x = hz * e->invSr;
+        if (x > 0.49f) x = 0.49f;
+        o->inc = ((uint32_t)(int32_t)(x * 2147483648.0f)) << 1;
 
         float fp = clampf(posBase + fl * 0.22f * w3, 0.0f, 1.0f) * (float)(NF - 1);
         int fa = (int)fp;
         if (fa > NF - 2) fa = NF - 2;
         float fr = fp - (float)fa;
+        float ka = v->frameGain[fa] * (1.0f - fr), kb = v->frameGain[fa + 1] * fr;
 
         float *dst = bus[(t + BUS_U[u]) % NBUS];
         uint32_t ph = o->phase, inc = o->inc;
         float g = o->gPrev, gStep = (g1 - o->gPrev) * invN;
-        const float *a = TBL(v->table, o->level, fa);
-        const float *b = a + (TS + 1);
-        if (x0 >= 1.0f) {
-            for (int s = 0; s < n; s++) {
-                uint32_t idx = ph >> PH_SHIFT;
-                float f = (float)(ph & PH_FRAC_MASK) * PH_FRAC_SCALE;
-                float ya = a[idx] + f * (a[idx + 1] - a[idx]);
-                float yb = b[idx] + f * (b[idx + 1] - b[idx]);
-                dst[s] += (ya + fr * (yb - ya)) * g;
-                g += gStep;
-                ph += inc;
-            }
-        } else {
-            const float *c = TBL(v->tableNext, o->level, fa);
-            const float *d = c + (TS + 1);
-            float x = x0, xStep = (x1 - x0) * invN;
-            for (int s = 0; s < n; s++) {
-                uint32_t idx = ph >> PH_SHIFT;
-                float f = (float)(ph & PH_FRAC_MASK) * PH_FRAC_SCALE;
-                float ya = a[idx] + f * (a[idx + 1] - a[idx]);
-                float yb = b[idx] + f * (b[idx + 1] - b[idx]);
-                float yc = c[idx] + f * (c[idx + 1] - c[idx]);
-                float yd = d[idx] + f * (d[idx + 1] - d[idx]);
-                float y1 = ya + fr * (yb - ya), y2 = yc + fr * (yd - yc);
-                dst[s] += (y1 + x * (y2 - y1)) * g;
-                g += gStep;
-                x += xStep;
-                ph += inc;
-            }
+        const int L = o->level;
+        const int bits = LV_BITS[L], shift = 32 - bits;
+        const int16_t *A = v->bank + fa * FRAME_LEN + LV_OFF[L];
+        const int16_t *B = A + FRAME_LEN;
+        for (int s = 0; s < n; s++) {
+            uint32_t idx = ph >> shift;
+            float f = (float)((ph << bits) >> 9) * (1.0f / 8388608.0f);
+            float a0 = (float)A[idx], b0 = (float)B[idx];
+            float ya = a0 + f * ((float)A[idx + 1] - a0);
+            float yb = b0 + f * ((float)B[idx + 1] - b0);
+            dst[s] += (ya * ka + yb * kb) * g;
+            g += gStep;
+            ph += inc;
         }
         o->phase = ph;
         o->gPrev = g1;
     }
-    v->tableX = x1;
-    if (x1 >= 1.0f) v->table = v->tableNext;
 
     // ---- vowel bank -------------------------------------------------------
     float vmTarget = E[DV_VOWEL_ON] > 0.5f ? 1.0f : 0.0f;
@@ -883,33 +1082,33 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float c = v->vInit ? clampf(dt / 0.07f, 0.0f, 1.0f) : 1.0f;
         v->vInit = 1;
         for (int f = 0; f < NFORM; f++) {
-            v->vLogF[0][f] += (logf(VOW_F[a][f]) - v->vLogF[0][f]) * c;
-            v->vLogF[1][f] += (logf(VOW_F[b][f]) - v->vLogF[1][f]) * c;
+            v->vLogF[0][f] += (D_LOG(VOW_F[a][f]) - v->vLogF[0][f]) * c;
+            v->vLogF[1][f] += (D_LOG(VOW_F[b][f]) - v->vLogF[1][f]) * c;
             v->vDb[0][f] += (VOW_DB[a][f] - v->vDb[0][f]) * c;
             v->vDb[1][f] += (VOW_DB[b][f] - v->vDb[1][f]) * c;
-            v->vLogBw[0][f] += (logf(VOW_BW[a][f]) - v->vLogBw[0][f]) * c;
-            v->vLogBw[1][f] += (logf(VOW_BW[b][f]) - v->vLogBw[1][f]) * c;
+            v->vLogBw[0][f] += (D_LOG(VOW_BW[a][f]) - v->vLogBw[0][f]) * c;
+            v->vLogBw[1][f] += (D_LOG(VOW_BW[b][f]) - v->vLogBw[1][f]) * c;
         }
     }
     float mix = S[DV_VMIX];
-    float size = exp2f((e->sm[DP_VOICE_SIZE] - 0.5f) * 0.9f);
-    float bwScale = 2.2f * exp2f(-S[DV_VRES] * 3.8f);
+    float size = D_EXP2((e->sm[DP_VOICE_SIZE] - 0.5f) * 0.9f);
+    float bwScale = 2.2f * D_EXP2(-S[DV_VRES] * 3.8f);
     if (vm0 > 0.0f || vm1 > 0.0f) {
         float breath = e->sm[DP_BREATH] * 0.05f * v->act;
         // LOWS: everything below the crossover skips the vowel bank and is
         // added back untouched ("reintroduce the lows").
-        v->bodyCoef = 1.0f - expf(-TWO_PI_F * 20.0f * powf(25.0f, S[DV_LOWS]) / sr);
+        v->bodyCoef = 1.0f - D_EXP(-TWO_PI_F * 20.0f * D_POW(25.0f, S[DV_LOWS]) / sr);
         for (int b = 0; b < NBUS; b++) {
             float hum = 1.0f + 0.03f * fl * wander_tick(&v->busW[b], &v->rng, dt, 0.25f * rateMul);
             float sz = size * BUS_SIZE[b] * hum;
             float fg[NFORM];
             for (int f = 0; f < NFORM; f++) {
-                float hz = clampf(expf(lerpf(v->vLogF[0][f], v->vLogF[1][f], mix)) * sz, 40.0f, 0.45f * sr);
-                float bw = expf(lerpf(v->vLogBw[0][f], v->vLogBw[1][f], mix)) * bwScale;
+                float hz = clampf(D_EXP(lerpf(v->vLogF[0][f], v->vLogF[1][f], mix)) * sz, 40.0f, 0.45f * sr);
+                float bw = D_EXP(lerpf(v->vLogBw[0][f], v->vLogBw[1][f], mix)) * bwScale;
                 float q = clampf(hz / bw, 0.7f, 90.0f);
-                float amp = powf(10.0f, lerpf(v->vDb[0][f], v->vDb[1][f], mix) * 0.05f) * powf(q * 0.1f, 0.25f);
+                float amp = D_EXP2(lerpf(v->vDb[0][f], v->vDb[1][f], mix) * 0.16609640f) * D_POW(q * 0.1f, 0.25f);
                 svf_set(&v->form[b][f], hz, q, sr);
-                // normalised band-pass (k * v1), alternating sign avoids notches between formants
+                // normalised band-pass (k * v1); alternating sign avoids notches between formants
                 fg[f] = amp / q * ((f & 1) ? -1.0f : 1.0f);
                 if (b == 1) {
                     v->dispF[f] = hz;
@@ -944,25 +1143,25 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         }
     } else {
         for (int f = 0; f < NFORM; f++) {
-            float hz = expf(lerpf(v->vLogF[0][f], v->vLogF[1][f], mix)) * size;
-            float bw = expf(lerpf(v->vLogBw[0][f], v->vLogBw[1][f], mix)) * bwScale;
+            float hz = D_EXP(lerpf(v->vLogF[0][f], v->vLogF[1][f], mix)) * size;
+            float bw = D_EXP(lerpf(v->vLogBw[0][f], v->vLogBw[1][f], mix)) * bwScale;
             v->dispF[f] = hz;
             v->dispQ[f] = clampf(hz / bw, 0.7f, 90.0f);
-            v->dispA[f] = powf(10.0f, lerpf(v->vDb[0][f], v->vDb[1][f], mix) * 0.05f);
+            v->dispA[f] = D_EXP2(lerpf(v->vDb[0][f], v->vDb[1][f], mix) * 0.16609640f);
         }
     }
 
     // ---- stereo, low-pass, drive, volume ----------------------------------
     float width = e->sm[DP_WIDTH];
     float thL = 0.25f * PI_F * (1.0f - width), thR = 0.25f * PI_F * (1.0f + width);
-    float pl0 = cosf(thL), pr0 = sinf(thL), pl2 = cosf(thR), pr2 = sinf(thR);
+    float pl0 = D_COS(thL), pr0 = D_SIN(thL), pl2 = D_COS(thR), pr2 = D_SIN(thR);
     float sl[CTRL], srr[CTRL];
     for (int s = 0; s < n; s++) {
         sl[s] = bus[0][s] * pl0 + bus[1][s] * 0.7071f + bus[2][s] * pl2;
         srr[s] = bus[0][s] * pr0 + bus[1][s] * 0.7071f + bus[2][s] * pr2;
     }
 
-    float fc = 30.0f * exp2f(S[DV_LPF] * 9.4f);
+    float fc = 30.0f * D_EXP2(S[DV_LPF] * 9.4f);
     float res = S[DV_RES];
     float q2 = 0.7f + res * res * 11.0f;
     for (int c = 0; c < 2; c++) {
@@ -972,7 +1171,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     v->lpGain = 1.0f / (1.0f + res * res * 1.5f);
     float d = S[DV_DRIVE];
     v->drvG = 1.0f + d * d * 24.0f;
-    v->drvComp = 1.0f / sqrtf(v->drvG);
+    v->drvComp = 1.0f / D_SQRT(v->drvG);
     float vol1 = S[DV_VOL] * S[DV_VOL] * 2.0f;
     float pre = v->lpGain * v->drvG, comp = v->drvComp;
     for (int c = 0; c < 2; c++) {
@@ -990,7 +1189,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             v2 = f2->ic2 + f2->a2 * f2->ic1 + f2->a3 * v3;
             f2->ic1 = 2.0f * v1 - f2->ic1;
             f2->ic2 = 2.0f * v2 - f2->ic2;
-            x[s] = tanhf(v2 * pre) * comp * vol;
+            x[s] = D_TANH(v2 * pre) * comp * vol;
             vol += volStep;
         }
     }
@@ -1005,7 +1204,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     for (int k = 0; k < 3; k++) {
         ch->ph[k] += TWO_PI_F * CH_HZ[k] * dt;
         if (ch->ph[k] > TWO_PI_F) ch->ph[k] -= TWO_PI_F;
-        dNew[k] = (CH_BASE[k] + CH_DEPTH[k] * sinf(ch->ph[k])) * sr;
+        dNew[k] = (CH_BASE[k] + CH_DEPTH[k] * D_SIN(ch->ph[k])) * sr;
         dCur[k] = ch->dPrev[k];
         dStep[k] = (dNew[k] - dCur[k]) * invN;
         ch->dPrev[k] = dNew[k];
@@ -1013,21 +1212,21 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     float cm1 = S[DV_CHORUS];
     float cm = v->chMixPrev, cmStep = (cm1 - cm) * invN;
     v->chMixPrev = cm1;
-    int mask = ch->mask;
+    int csz = ch->size;
     for (int s = 0; s < n; s++) {
         float l = sl[s], r = srr[s];
-        ch->b[0][ch->w & mask] = l;
-        ch->b[1][ch->w & mask] = r;
+        ch->b[0][ch->w] = l;
+        ch->b[1][ch->w] = r;
         float tap[3];
         for (int k = 0; k < 3; k++) {
-            tap[k] = read_frac(ch->b[k == 1 ? 1 : 0], mask, ch->w, dCur[k]);
+            tap[k] = rd(ch->b[k == 1 ? 1 : 0], csz, ch->w, dCur[k]);
             dCur[k] += dStep[k];
         }
         // extra tap reads the right channel for width
-        float tapR = read_frac(ch->b[1], mask, ch->w, (dCur[2] - dStep[2]) * 1.07f);
+        float tapR = rd(ch->b[1], csz, ch->w, (dCur[2] - dStep[2]) * 1.07f);
         float wetL = 0.62f * tap[0] + 0.38f * tapR;
         float wetR = 0.62f * tap[1] + 0.38f * tap[2];
-        ch->w = (ch->w + 1) & mask;
+        if (++ch->w >= csz) ch->w = 0;
         float dry = 1.0f - 0.35f * cm;
         outL[s] += l * dry + wetL * cm * 0.9f;
         outR[s] += r * dry + wetR * cm * 0.9f;
@@ -1040,19 +1239,18 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
 
 static void reverb_tick(Reverb *r, float decayParam, float sr)
 {
-    float rt60 = 2.0f * powf(20.0f, decayParam); // 2 .. 40 s
+    float rt60 = 2.0f * D_POW(20.0f, decayParam); // 2 .. 40 s
     float gsum = 0.0f;
     for (int i = 0; i < RV_N; i++) {
-        r->g[i] = powf(10.0f, -3.0f * (r->len[i] / sr) / rt60);
+        r->g[i] = D_POW(10.0f, -3.0f * (r->len[i] / sr) / rt60);
         gsum += r->g[i] * r->g[i];
     }
     float g2 = gsum / (float)RV_N;
-    r->outGain = 0.42f * sqrtf(1.0f - g2 > 1e-5f ? 1.0f - g2 : 1e-5f);
+    r->outGain = 0.42f * D_SQRT(1.0f - g2 > 1e-5f ? 1.0f - g2 : 1e-5f);
 }
 
 static void reverb_process(Reverb *r, const float *inL, const float *inR, float *outL, float *outR, int n)
 {
-    const int mask = r->mask;
     for (int s = 0; s < n; s++) {
         float x[2];
         x[0] = r->pre[0][r->preIdx];
@@ -1066,8 +1264,8 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
             for (int a = 0; a < 4; a++) {
                 float *b = r->ap[c][a];
                 int i = r->apIdx[c][a];
-                float d = b[i];
-                float o = d - 0.6f * y;
+                float dly = b[i];
+                float o = dly - 0.6f * y;
                 b[i] = y + 0.6f * o;
                 if (++i >= r->apLen[c][a]) i = 0;
                 r->apIdx[c][a] = i;
@@ -1083,16 +1281,18 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
             if (i < 4) {
                 r->modPh[i] += r->modInc[i];
                 if (r->modPh[i] > TWO_PI_F) r->modPh[i] -= TWO_PI_F;
-                len += r->modDepth * sinf(r->modPh[i]);
+                len += r->modDepth * D_SIN(r->modPh[i]);
             }
-            float v = read_frac(r->buf[i], mask, r->w, len);
+            float v = rd(r->buf[i], r->size[i], r->w[i], len);
             r->lp[i] += (v - r->lp[i]) * r->damp;
             d[i] = r->lp[i];
             sum += d[i];
         }
         sum *= 2.0f / (float)RV_N;
-        for (int i = 0; i < RV_N; i++) r->buf[i][r->w & mask] = (d[i] - sum) * r->g[i] + x[i & 1] * 0.5f;
-        r->w = (r->w + 1) & mask;
+        for (int i = 0; i < RV_N; i++) {
+            r->buf[i][r->w[i]] = (d[i] - sum) * r->g[i] + x[i & 1] * 0.5f;
+            if (++r->w[i] >= r->size[i]) r->w[i] = 0;
+        }
 
         outL[s] = (d[0] - d[2] + d[4] - d[6]) * r->outGain;
         outR[s] = (d[1] - d[3] + d[5] - d[7]) * r->outGain;
@@ -1109,10 +1309,10 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
     __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
     __asm__ volatile("msr fpcr, %0" : : "r"(fpcr | (1ull << 24)));
 #endif
-    const float sr = (float)e->sr;
+    const float sr = e->sr;
     const float dcR = 1.0f - TWO_PI_F * 12.0f / sr;
-    const float limAtt = 1.0f - expf(-1.0f / (0.0008f * sr));
-    const float limRel = 1.0f - expf(-1.0f / (0.25f * sr));
+    const float limAtt = 1.0f - D_EXP(-1.0f / (0.0008f * sr));
+    const float limRel = 1.0f - D_EXP(-1.0f / (0.25f * sr));
 
     int done = 0;
     while (done < frames) {
@@ -1133,7 +1333,7 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
         reverb_process(&e->rev, ml, mr, wl, wr, n);
 
         float rv = e->sm[DP_REVERB];
-        float dryG = cosf(rv * 0.4f * PI_F), wetG = sinf(rv * 0.5f * PI_F) * 1.3f;
+        float dryG = D_COS(rv * 0.4f * PI_F), wetG = D_SIN(rv * 0.5f * PI_F) * 1.3f;
 
         // power fades in over ~1.5 s, out over ~2.5 s
         float pt = e->p[DP_POWER] > 0.5f ? 1.0f : 0.0f;
@@ -1161,13 +1361,13 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
                 e->dcY[c] = y;
                 x[c] = y;
             }
-            float a = fabsf(x[0]) > fabsf(x[1]) ? fabsf(x[0]) : fabsf(x[1]);
+            float a = D_FABS(x[0]) > D_FABS(x[1]) ? D_FABS(x[0]) : D_FABS(x[1]);
             e->limEnv += (a - e->limEnv) * (a > e->limEnv ? limAtt : limRel);
             float g = e->limEnv > 0.85f ? 0.85f / e->limEnv : 1.0f;
             float l = clampf(x[0] * g, -0.98f, 0.98f), r = clampf(x[1] * g, -0.98f, 0.98f);
             left[done + s] = l;
             right[done + s] = r;
-            float al = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
+            float al = D_FABS(l) > D_FABS(r) ? D_FABS(l) : D_FABS(r);
             if (al > pk) pk = al;
         }
         e->peak = pk;

@@ -1,5 +1,5 @@
 // Offline render test: renders the engine to a WAV and prints level statistics.
-// Build: clang -O2 -ffast-math -ISources/DroneDSP/include Tools/render_test.c Sources/DroneDSP/dronedsp.c -o render_test
+// Build: clang -O2 -ffast-math -Icore/include tools/render_test.c core/dronedsp.c core/drone_presets.c -o render_test
 #include "dronedsp.h"
 
 #include <math.h>
@@ -92,9 +92,11 @@ int main(int argc, char **argv)
 
     // 1. full default patch, odd block size
     defaults(e);
+    drone_prepare(e);
     t0 = clock();
     for (int i = 0; i < n;) {
         int b = n - i < 441 ? n - i : 441;
+        drone_idle(e, 4);
         drone_render(e, l + i, r + i, b);
         i += b;
     }
@@ -112,6 +114,7 @@ int main(int argc, char **argv)
     for (int on = 0; on < 2; on++) {
         e = drone_create(sr);
         defaults(e);
+        drone_prepare(e);
         drone_set_param(e, VP(0, DV_VOL), 0);
         drone_set_param(e, DP_REVERB, 0);
         drone_set_param(e, VP(1, DV_CHORUS), 0);
@@ -136,6 +139,7 @@ int main(int argc, char **argv)
     // 3. stress: everything at maximum, chord/key/wave changes while rendering
     e = drone_create(sr);
     defaults(e);
+    drone_prepare(e);
     for (int id = 0; id < DP_COUNT; id++) {
         float lo, hi;
         drone_param_range(id, &lo, &hi);
@@ -159,6 +163,7 @@ int main(int argc, char **argv)
                 drone_set_param(e, VP(v, DV_VOWEL2), (k / 7 + v) % DRONE_NUM_VOWELS);
             }
         }
+        drone_idle(e, 4);
         drone_render(e, l + i, r + i, b);
         i += b;
     }
@@ -172,6 +177,7 @@ int main(int argc, char **argv)
     // 4. sample-rate change and power-off silence
     e = drone_create(44100);
     defaults(e);
+    drone_prepare(e);
     drone_render(e, l, r, 44100);
     drone_set_sample_rate(e, 96000);
     drone_render(e, l, r, 96000 * 2);
