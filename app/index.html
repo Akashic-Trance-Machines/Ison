@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ison · play in the browser</title>
+<meta name="description" content="Ison, the drone choir, in your browser: a swarm and a breathing vowel choir to sing or play over. Made for phones too.">
+<meta name="theme-color" content="#23211f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+<script>try { const t = localStorage.getItem("ison-theme"); if (t) document.documentElement.dataset.theme = t; } catch (_) {}</script>
+</head>
+<body>
+<header class="top">
+  <button class="logo" id="home" aria-label="Ison: the site">ISON</button>
+  <button class="preset" id="preset" aria-haspopup="dialog"><span id="presetName">Monks in a Cave</span><i>▾</i></button>
+  <div class="meter" aria-hidden="true"><b id="meter"></b></div>
+  <button class="icon" id="settings" aria-label="Settings">☰</button>
+  <button class="power" id="power" aria-pressed="false">ON</button>
+</header>
+
+<nav class="tabs" id="tabs" aria-label="Pages"></nav>
+
+<main id="modules"></main>
+
+<div class="start" id="start">
+  <div>
+    <h1>ISON <span>DRONE</span></h1>
+    <p>A slow swarm and a breathing vowel choir, to sing or play over. Headphones or a good speaker help.</p>
+    <button class="go" id="go">Start the drone</button>
+    <p class="small">Same engine as the Mac app, the plugins and the FM-1 firmware.
+      <a href="../">About Ison</a> · <a href="../manual/">Manual</a></p>
+  </div>
+</div>
+
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" hidden>
+  <div class="sheet-card"><div class="sheet-head"><b id="sheetTitle"></b><button class="icon" id="sheetClose" aria-label="Close">✕</button></div>
+    <div id="sheetBody"></div></div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
