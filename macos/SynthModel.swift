@@ -187,7 +187,7 @@ enum Presets {
     static func base() -> Patch { all[0].make() }
 }
 
-/// A sound saved in the app (its own presets, kept in ~/Library/Application Support/Drone Synth/presets.json).
+/// A sound saved in the app (its own presets, kept in ~/Library/Application Support/Ison/presets.json).
 struct UserPreset: Codable, Identifiable, Equatable {
     var name: String
     var values: [Float]
@@ -210,9 +210,15 @@ struct UserPreset: Codable, Identifiable, Equatable {
 enum UserPresets {
     static var file: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Drone Synth", isDirectory: true)
+            .appendingPathComponent("Ison", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("presets.json")
+        let file = dir.appendingPathComponent("presets.json")
+        // the presets kept before the synth was called Ison
+        let old = dir.deletingLastPathComponent().appendingPathComponent("Drone Synth/presets.json")
+        if !FileManager.default.fileExists(atPath: file.path) && FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.copyItem(at: old, to: file)
+        }
+        return file
     }
 
     static func load() -> [UserPreset] {
@@ -241,9 +247,13 @@ enum Tab: String, CaseIterable {
 
 // MARK: - Model
 
-final class SynthModel: ObservableObject {
+public final class SynthModel: ObservableObject {
     let dsp: OpaquePointer
     private var host: AudioHost?
+    /// Inside a plugin (Ison.clap, .vst3, .component): the host runs the engine and keeps the sound.
+    public let isPlugin: Bool
+    /// In the plugin: the output silent or not (the FM-1 linked and playing).
+    public var onMute: ((Bool) -> Void)?
 
     @Published private(set) var values: [Float]
     @Published private(set) var mods: [Float]
@@ -265,7 +275,7 @@ final class SynthModel: ObservableObject {
     /// The presets saved in the app, by name.
     @Published private(set) var userPresets: [UserPreset] = UserPresets.load()
     /// The FM-1 over USB MIDI (FM1Link.swift).
-    let link = FM1Link()
+    let link: FM1Link
     private var linkWatch: AnyCancellable?
     /// The Mac silent while the FM-1 is linked (it plays the sound then).
     @Published var muteWhenLinked: Bool {
@@ -277,8 +287,14 @@ final class SynthModel: ObservableObject {
     /// The Mac is silent now (linked, with muteWhenLinked on).
     var macMuted: Bool { muteWhenLinked && link.enabled && link.state == .linked }
 
+    private var mutedNow = false
     private func updateMute() {
-        if host?.muted != macMuted { host?.muted = macMuted }
+        let m = macMuted
+        if host?.muted != m { host?.muted = m }
+        if m != mutedNow {
+            mutedNow = m
+            onMute?(m)
+        }
     }
     @Published var dark: Bool {
         didSet {
@@ -293,15 +309,24 @@ final class SynthModel: ObservableObject {
     /// The last cycle of each LFO, for its graph.
     let lfoTraces = (0..<Int(DRONE_NUM_LFOS)).map { _ in LFOTrace() }
 
-    private let store = UserDefaults.standard
+    private let store: UserDefaults
     private var idleTimer: Timer?
 
-    init() {
-        dsp = drone_create(48000)
+    /// The app's model, with its own engine and audio output.
+    public convenience init() { self.init(engine: nil) }
+
+    /// engine: a plugin's engine, which the plugin renders (nil: the app's own).
+    public init(engine: OpaquePointer?) {
+        isPlugin = engine != nil
+        // a plugin's settings are its own (UserDefaults.standard there is the host's)
+        store = isPlugin ? (UserDefaults(suiteName: "com.akashictrancemachines.ison.plugin") ?? .standard) : .standard
+        if !isPlugin { Self.takeOldSettings() }
+        dsp = engine ?? drone_create(48000)
+        link = FM1Link(store: store, defaultOn: !isPlugin)
         values = [Float](repeating: 0, count: PID.count)
         mods = [Float](repeating: 0, count: PID.lfos * PID.count)
         defaults = Presets.base().values
-        let saved = UserDefaults.standard
+        let saved = store
         let isDark = saved.object(forKey: "dark") as? Bool ?? true
         let singers = max(1, min(Int(DRONE_MAX_LAYERS), saved.object(forKey: "voices") as? Int ?? Int(DRONE_DEFAULT_LAYERS)))
         dark = isDark
@@ -310,14 +335,15 @@ final class SynthModel: ObservableObject {
         ThemeStore.dark = isDark
         drone_set_max_layers(dsp, Int32(singers))
 
-        if !restore() { load(Presets.all[1].make(), name: Presets.all[1].name, morph: false) }
-        // build both voices' wavetables before the audio starts
-        drone_prepare(dsp)
-
-        do {
-            host = try AudioHost(dsp: dsp)
-        } catch {
-            audioError = "Audio could not start: \(error.localizedDescription)"
+        if isPlugin || !restore() { load(Presets.all[1].make(), name: Presets.all[1].name, morph: false) }
+        if !isPlugin {
+            // build both voices' wavetables before the audio starts
+            drone_prepare(dsp)
+            do {
+                host = try AudioHost(dsp: dsp)
+            } catch {
+                audioError = "Audio could not start: \(error.localizedDescription)"
+            }
         }
 
         // the FM-1: its KEY / SCALE / OCT turns come here; linked, it gets the whole sound
@@ -330,16 +356,56 @@ final class SynthModel: ObservableObject {
             self?.objectWillChange.send()
             DispatchQueue.main.async { self?.updateMute() } // (after the link's change has landed)
         }
-        link.start()
+        if link.enabled { link.start() }
 
-        // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback
+        // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback; in a plugin, the
+        // host's automation is taken into the knobs here too
         let dsp = self.dsp
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in _ = drone_idle(dsp, 2) }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            _ = drone_idle(dsp, 2)
+            self?.followEngine()
+        }
         RunLoop.main.add(t, forMode: .common)
         idleTimer = t
     }
 
-    deinit { drone_destroy(dsp) }
+    deinit {
+        idleTimer?.invalidate()
+        if !isPlugin { drone_destroy(dsp) }
+    }
+
+    /// The plugin goes: no more timer or MIDI (its engine is freed after this).
+    public func shutdown() {
+        idleTimer?.invalidate()
+        idleTimer = nil
+        link.stop()
+    }
+
+    private var followTick = 0
+    /// In the plugin: parameters the host moved (automation, a preset of the host's) into the knobs, 20 times a second.
+    private func followEngine() {
+        guard isPlugin else { return }
+        followTick += 1
+        if followTick % 3 != 0 { return }
+        for i in 0..<PID.count {
+            let x = drone_get_param(dsp, Int32(i))
+            if values[i] != x {
+                values[i] = x
+                link.set(i, x)
+            }
+        }
+    }
+
+    /// The sound and settings the app kept before it was called Ison (another bundle identifier), once.
+    private static func takeOldSettings() {
+        let now = UserDefaults.standard
+        guard now.object(forKey: "values") == nil, !now.bool(forKey: "tookOldSettings"),
+              let old = UserDefaults(suiteName: "com.akashictrancemachines.dronesynth") else { return }
+        for k in ["values", "mods3", "mods", "preset", "sizeUpIsBigger", "voices", "dark", "fm1Link", "muteWhenLinked"] {
+            if let v = old.object(forKey: k) { now.set(v, forKey: k) }
+        }
+        now.set(true, forKey: "tookOldSettings")
+    }
 
     // MARK: parameters
 
@@ -469,7 +535,8 @@ final class SynthModel: ObservableObject {
         link.patch(values: values, mods: mods, name: presetName, play: true, slot: slot)
     }
 
-    func save() {
+    public func save() {
+        if isPlugin { return } // (the host keeps a plugin's sound)
         store.set(values.map(Double.init), forKey: "values")
         store.set(mods.map(Double.init), forKey: "mods3")
         store.set(presetName, forKey: "preset")

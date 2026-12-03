@@ -1,9 +1,9 @@
-/* Drone Synth for the M-VAVE FM-1: the app's half of the contract with fm1-base (device/unity.c, host/plat_host.c). */
+/* Ison, a drone choir synth for the M-VAVE FM-1: the app's half of the contract with fm1-base (device/unity.c, host/plat_host.c). */
 #pragma once
 #include <stdint.h>
 #include "plat.h"
 
-#define APP_NAME "DRONE SYNTH"
+#define APP_NAME "ISON"
 #define APP_SPLASH_RGB RGB(98, 214, 219)
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz */
 #define DRONE_MAX_LAYERS 6               /* singers a note (the core's own default is 24): as dsp.c is built (fm1.toml) */

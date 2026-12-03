@@ -1,15 +1,15 @@
-# Drone Synth for the M-VAVE FM-1 (fm1-base's tools/build.py)
-name = "DRONESYNTH"            # names the build's files
-id_prefix = "FM-1_73"          # package identity: dev FM-1_7300, releases FM-1_73XXYYZZ
+# Ison, a drone choir synth for the M-VAVE FM-1 (fm1-base's tools/build.py)
+name = "ISON"                  # names the build's files
+id_prefix = "FM-1_4766"        # package identity ("ISON" on a phone keypad): dev FM-1_476600, releases FM-1_4766XXYYZZ
 usb_manufacturer = "Akashic Trance Machines"
-usb_product = "DRONE SYNTH FM-1"
+usb_product = "ISON FM-1"
 o2 = ["dsp.c"]                 # the shared DSP core (../core), compiled at -O2
 o2_cflags = ["-DDRONE_NO_LIBM", "-DDRONE_NO_MALLOC", "-DDRONE_NO_LIBC", "-DDRONE_SINGLE_CORE", "-DDRONE_GHOSTS=8", "-DDRONE_MAX_LAYERS=6"]
 include = ["../core/include"]
 words = "words.tsv"
 ble = false                    # no Bluetooth: its RAM goes to the drone engine
 tagline = "a two-voice drone synth with a singing vowel choir"
-repo = "https://github.com/Akashic-Trance-Machines/Drone-Synth"
+repo = "https://github.com/Akashic-Trance-Machines/Ison"
 author = "Akashic Trance Machines"
 description = "Two swarms of detuned wavetable oscillators hold a key and a chord: voice A a continuous swarm, voice B a choir sung through a vowel filter. Made to sing or play the flute over, through a sound system."
 tags = ["synth"]

@@ -1,5 +1,5 @@
 # Every page once, with checks: tools/build.py ../fm1 --host, then
-#   fm1/build/host/dronesynth_host fm1/tests/screens.txt fm1/build/host
+#   fm1/build/host/ison_host fm1/tests/screens.txt fm1/build/host
 wait 1500
 expect preset 1
 expect power 1

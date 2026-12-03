@@ -10,10 +10,12 @@ enum Layout {
     static let lowerHeight: CGFloat = 262
 }
 
-struct ContentView: View {
+public struct ContentView: View {
     @EnvironmentObject var m: SynthModel
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         VStack(spacing: Layout.gap) {
             TopBar()
             Group {
@@ -47,8 +49,8 @@ struct TopBar: View {
     var body: some View {
         HStack(spacing: 14) {
             HStack(spacing: 0) {
-                Text("DRONE").font(Theme.label(19, .black)).foregroundColor(Theme.text)
-                Text("SYNTH").font(Theme.label(19, .light)).foregroundColor(Theme.dim)
+                Text("ISON").font(Theme.label(19, .black)).foregroundColor(Theme.text)
+                Text(" DRONE").font(Theme.label(19, .light)).foregroundColor(Theme.dim)
             }
             .tracking(1.5)
             .frame(width: 140, alignment: .leading)
@@ -243,8 +245,8 @@ struct FM1Badge: View {
         .buttonStyle(.plain)
         .help(!on ? "The FM-1 link is off: click to switch it on"
               : st == .linked ? "\(m.link.message). The FM-1 follows this app; its KEY, SCALE and OCT turns come back here. Click: link off"
-              : st == .found ? "\(m.link.message.isEmpty ? "FM-1 found" : m.link.message): waiting for the Drone Synth firmware to answer"
-              : "No FM-1 on USB. Connect it with a cable (it runs the Drone Synth firmware)")
+              : st == .found ? "\(m.link.message.isEmpty ? "FM-1 found" : m.link.message): waiting for the Ison firmware to answer"
+              : "No FM-1 on USB. Connect it with a cable (it runs the Ison firmware)")
     }
 }
 

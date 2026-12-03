@@ -1,5 +1,5 @@
 # The Mac app's link (SysEx F0 7D 44 53 ..): tools/build.py ../fm1 --host, then
-#   fm1/build/host/dronesynth_host fm1/tests/link.txt fm1/build/host
+#   fm1/build/host/ison_host fm1/tests/link.txt fm1/build/host
 wait 1500
 expect link 0
 sysex F0 7D 44 53 01 F7

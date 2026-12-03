@@ -1,4 +1,4 @@
-/* Drone Synth for the M-VAVE FM-1.
+/* Ison, a drone choir synth for the M-VAVE FM-1.
  *
  * The same two-voice drone engine as the macOS app (../core: voice A a continuous swarm, voice B a choir through a
  * vowel filter), with a screen in the spirit of Shrub: a header with the section's name and an output meter, a row

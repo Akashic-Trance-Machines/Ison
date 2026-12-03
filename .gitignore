@@ -4,3 +4,6 @@
 build/
 fm1/build/
 *.wav
+plugin/deps/
+plugin/build/
+site/

@@ -2,7 +2,7 @@ import CoreMIDI
 import DroneDSP
 import Foundation
 
-/// The FM-1 over USB MIDI, running the Drone Synth firmware: the app's turns go to it, the FM-1's KEY, SCALE
+/// The FM-1 over USB MIDI, running the Ison firmware: the app's turns go to it, the FM-1's KEY, SCALE
 /// and OCT turns come back, and a sound can be kept in one of its user slots.
 ///
 /// SysEx frames F0 7D 44 53 cmd .. F7 (fm1/app.c "link"); numbers of two bytes are 14 bits, high 7 first:
@@ -19,8 +19,8 @@ final class FM1Link: ObservableObject {
     /// The link on (the default): with it off the FM-1 is left alone.
     @Published var enabled: Bool {
         didSet {
-            UserDefaults.standard.set(enabled, forKey: "fm1Link")
-            if enabled { scan() } else { drop() }
+            store.set(enabled, forKey: "fm1Link")
+            if enabled { if client == 0 { start() } else { scan() } } else { drop() }
         }
     }
 
@@ -45,13 +45,28 @@ final class FM1Link: ObservableObject {
     private static let head: [UInt8] = [0xF0, 0x7D, 0x44, 0x53]
     private enum Cmd: UInt8 { case hello = 1, info, set, mod, patch, stored }
 
-    init() {
-        enabled = UserDefaults.standard.object(forKey: "fm1Link") as? Bool ?? true
+    private let store: UserDefaults
+
+    init(store: UserDefaults = .standard, defaultOn: Bool = true) {
+        self.store = store
+        enabled = store.object(forKey: "fm1Link") as? Bool ?? defaultOn
+    }
+
+    /// No more MIDI (a plugin that goes).
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if source != 0 { MIDIPortDisconnectSource(inPort, source) }
+        if client != 0 { MIDIClientDispose(client) }
+        client = 0
+        source = 0
+        dest = 0
     }
 
     func start() {
+        guard client == 0 else { return }
         let notify: MIDINotifyBlock = { [weak self] _ in DispatchQueue.main.async { self?.scan() } }
-        guard MIDIClientCreateWithBlock("Drone Synth" as CFString, &client, notify) == noErr else { return }
+        guard MIDIClientCreateWithBlock("Ison" as CFString, &client, notify) == noErr else { return }
         MIDIInputPortCreateWithBlock(client, "from FM-1" as CFString, &inPort) { [weak self] list, _ in
             var bytes: [UInt8] = []
             for p in list.unsafeSequence() {
@@ -78,7 +93,7 @@ final class FM1Link: ObservableObject {
 
     private static func isFM1(_ e: MIDIEndpointRef) -> Bool {
         let n = name(e).uppercased()
-        return n.contains("DRONE SYNTH") || n.contains("FM-1") || n.contains("FM1")
+        return n.contains("ISON FM-1") || n.contains("DRONE SYNTH") || n.contains("FM-1") || n.contains("FM1")
     }
 
     func scan() {
@@ -115,7 +130,7 @@ final class FM1Link: ObservableObject {
     private func hello() {
         helloAt = Date()
         hellos += 1
-        if state == .found && hellos > 3 { message = "FM-1 found, no answer: it needs the Drone Synth firmware with the link" }
+        if state == .found && hellos > 3 { message = "FM-1 found, no answer: it needs the Ison firmware" }
         send([Cmd.hello.rawValue])
     }
 

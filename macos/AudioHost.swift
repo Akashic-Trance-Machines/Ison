@@ -39,7 +39,7 @@ final class AudioHost {
         drone_set_sample_rate(dsp, Float(sr))
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2) else {
-            throw NSError(domain: "DroneSynth", code: 1,
+            throw NSError(domain: "Ison", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "No stereo format at \(sr) Hz"])
         }
         let dsp = self.dsp, level = self.target

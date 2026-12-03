@@ -1,4 +1,5 @@
 import AppKit
+import IsonKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -15,12 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct DroneSynthApp: App {
+struct IsonApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = SynthModel()
 
     var body: some Scene {
-        Window("Drone Synth", id: "main") {
+        Window("Ison", id: "main") {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
