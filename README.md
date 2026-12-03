@@ -11,6 +11,10 @@ A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS
 - **Master**: an 8-line FDN reverb with shimmer, volume and a limiter.
 - **Three LFOs** (sine, breath, shruti, random), each with its own routes to any knob. A matrix lists every route.
 - **Changes move**: when a chord, octave, key, sequencer step or wave changes, each oscillator in turn hands its old note to a "ghost". The ghost fades out while the oscillator fades in with the new note, each at its own moment within the GLIDE time. There is no dip to silence. A preset change moves every setting to its new place over the glide time.
+- **Breathing** (Choir B): each singer sings a phrase, lets go (the note sags a little), breathes in silently, and comes in again from just below the note.
+  - Each singer starts at its own place in its cycle, and each phrase has its own length. A conductor lets only a share of the singers breathe at once, so the choir never caves in.
+  - BREATHE (in Choir B) sets how deep. PHRASE, VARIETY, INHALE and AT ONCE are in the BREATHE tab next to the LFOs (on the FM-1, a page after LFO 3).
+- **Singers per note**: the Mac app plays up to 24 oscillators per chord tone (Settings, *Voices per note*; 6 by default). The FM-1 plays 6.
 - **Chord sequencer**: up to 8 steps, each a scale degree (I–VII) of the key and scale, pushed or pulled an octave. It runs at a BPM, a number of beats per step. Each voice either follows it or holds the key's root as a pedal.
 
 | Path | What |
@@ -73,9 +77,9 @@ M-VAVE's own firmware can be put back the same way, with fm1-base's web installe
 | Control | What it does |
 | --- | --- |
 | HOME | Key, scale, preset, and the notes both swarms play. Knobs: CHORD A, CHORD B, VOWEL MIX, REVERB. |
-| EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE. |
+| EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE (vowel on/off, lows, size, BREATHE). |
 | ENV | Goes straight to voice B's VOWEL page. |
-| LFO | LFO 1; press again for LFO 2 and LFO 3. Its knobs are shape, speed, depth and motion. To route the LFO shown, hold LFO and turn any knob: the knob turns how far that LFO moves it. SELECT opens MATRIX: K1 is the route, K2 its LFO, K3 where it goes, K4 how much (0 removes it). The last row makes a new route. |
+| LFO | LFO 1; press again for LFO 2 and LFO 3. Its knobs are shape, speed, depth and motion. To route the LFO shown, hold LFO and turn any knob: the knob turns how far that LFO moves it. SELECT opens BREATHE (phrase, variety, inhale, at once), then MATRIX: K1 is the route, K2 its LFO, K3 where it goes, K4 how much (0 removes it). The last row makes a new route. |
 | SEQ | The chord sequencer. STEPS: K1 the step (or ALGORITHM), K2 its chord degree, K3 its octave, K4 the length. Press SEQ again for TIME: run, BPM, beats per step, and which voices follow. |
 | REC | Starts and stops the sequencer. |
 | FX | Chorus A, chorus B, reverb and decay. Press FX again, or turn SELECT, for SPACE: STEREO A, STEREO B, SHIMMER and WIDTH, with a map of where each oscillator sits. |

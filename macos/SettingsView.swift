@@ -1,3 +1,4 @@
+import DroneDSP
 import SwiftUI
 
 struct SettingsView: View {
@@ -45,8 +46,23 @@ struct SettingsView: View {
                     Text("VOICE B · VOWEL").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
                     row("Lows bypass", VB.lows, Names.lowsHz(m.values[VB.lows]),
                         hint: "Everything below this frequency skips the vowel filter, so the fundamental stays big.")
-                    row("Breath", PID.breath, Names.pct(m.values[PID.breath]),
+                    row("Air", PID.breath, Names.pct(m.values[PID.breath]),
                         hint: "Adds a whisper of noise shaped by the vowel.")
+
+                    Text("SINGERS").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
+                        .padding(.top, 6)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("Voices per note").font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                            Text("\(m.voices)").font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
+                        }
+                        Slider(value: Binding(get: { Double(m.voices) }, set: { m.voices = Int($0.rounded()) }),
+                               in: 1...Double(DRONE_MAX_LAYERS), step: 1)
+                        Text("How many oscillators SWARM and CHOIR fade in on each note, up to \(Int(DRONE_MAX_LAYERS)). The FM-1 plays 6.")
+                            .font(.system(size: 10)).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
                     Text("LFO").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
                         .padding(.top, 6)

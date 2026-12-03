@@ -6,8 +6,8 @@ enum Layout {
     static let module: CGFloat = 280
     static let gap: CGFloat = 10
     static var total: CGFloat { module * 4 + gap * 3 }
-    static let upperHeight: CGFloat = 330
-    static let lowerHeight: CGFloat = 250
+    static let upperHeight: CGFloat = 418
+    static let lowerHeight: CGFloat = 262
 }
 
 struct ContentView: View {
@@ -93,7 +93,8 @@ struct TopBar: View {
             .help("Settings (⌘,)")
 
             PowerButton()
-            Knob(id: PID.volume, label: "MAIN", size: 24, tint: Theme.text, onDeck: false)
+            Knob(id: PID.volume, label: "", size: 28, tint: Theme.text, onDeck: false)
+                .help("Main volume")
             Meter().frame(width: 7, height: 38)
         }
         .padding(.horizontal, 10)
@@ -197,19 +198,26 @@ struct VoiceModule: View {
         } display: {
             WavetableView(voice: voice)
         } deck: {
-            HStack(spacing: 6) {
-                Knob(id: ids.pos, label: "POSITION", size: 30, tint: tint)
-                Knob(id: ids.swarm, label: voice == 0 ? "SWARM" : "CHOIR", size: 30, tint: tint)
-                Knob(id: ids.detune, label: "DETUNE", size: 30, tint: tint)
-                Knob(id: ids.flutter, label: "FLUTTER", size: 30, tint: tint)
-                Knob(id: ids.spread, label: "SPREAD", size: 30, tint: tint)
+            HStack(spacing: 12) {
+                Knob(id: ids.pos, label: "POSITION", size: 32, tint: tint)
+                Knob(id: ids.swarm, label: voice == 0 ? "SWARM" : "CHOIR", size: 32, tint: tint)
+                Knob(id: ids.detune, label: "DETUNE", size: 32, tint: tint)
+                Knob(id: ids.flutter, label: "FLUTTER", size: 32, tint: tint)
             }
-            HStack(spacing: 6) {
-                Knob(id: ids.lpf, label: "LPF", size: 30, tint: tint, format: Names.lpfHz)
-                Knob(id: ids.res, label: "RES", size: 30, tint: tint)
-                Knob(id: ids.drive, label: "DRIVE", size: 30, tint: tint)
-                Knob(id: ids.vol, label: "VOL", size: 30, tint: tint)
-                Knob(id: ids.stereo, label: "STEREO", size: 30, tint: tint)
+            HStack(spacing: 12) {
+                Knob(id: ids.spread, label: "SPREAD", size: 32, tint: tint)
+                Knob(id: ids.lpf, label: "LPF", size: 32, tint: tint, format: Names.lpfHz)
+                Knob(id: ids.res, label: "RES", size: 32, tint: tint)
+                Knob(id: ids.chorus, label: "CHORUS", size: 32, tint: tint)
+            }
+            HStack(spacing: 12) {
+                Knob(id: ids.drive, label: "DRIVE", size: 32, tint: tint)
+                Knob(id: ids.vol, label: "VOL", size: 32, tint: tint)
+                Knob(id: ids.stereo, label: "STEREO", size: 32, tint: tint)
+                if voice == 1 {
+                    Knob(id: PID.breathe, label: "BREATHE", size: 32, tint: tint)
+                        .help("How deep the singers breathe, each in turn (0: never). The BREATHE tab below sets how.")
+                }
             }
         }
     }
@@ -238,7 +246,8 @@ struct VowelModule: View {
             HStack(spacing: 8) {
                 Knob(id: PID.voiceSize, label: "SIZE", size: 30, tint: tint, format: Names.size)
                 Knob(id: VB.lows, label: "LOWS", size: 30, tint: tint, format: Names.lowsHz)
-                Knob(id: PID.breath, label: "BREATH", size: 30, tint: tint)
+                Knob(id: PID.breath, label: "AIR", size: 30, tint: tint)
+                    .help("A whisper of noise, shaped by the vowel")
             }
         }
     }
@@ -250,7 +259,7 @@ struct SpaceModule: View {
     var body: some View {
         let tint = Theme.p.fx
         Module(title: "SPACE · FX", accent: tint, width: Layout.module) {
-            Text("REVERB · SHIMMER · CHORUS").font(Theme.label(9, .bold)).foregroundColor(Theme.dim)
+            Text("REVERB · SHIMMER · WIDTH").font(Theme.label(9, .bold)).foregroundColor(Theme.dim)
         } fields: {
             Text("Each dot an oscillator: left to right, low to high")
                 .font(Theme.label(10, .medium)).foregroundColor(Theme.dim)
@@ -264,8 +273,6 @@ struct SpaceModule: View {
                 Knob(id: PID.width, label: "WIDTH", size: 30, tint: tint)
             }
             HStack(spacing: 8) {
-                Knob(id: VA.chorus, label: "CHORUS A", size: 30, tint: Theme.a)
-                Knob(id: VB.chorus, label: "CHORUS B", size: 30, tint: Theme.b)
                 Knob(id: PID.speed, label: "MOTION", size: 30, tint: tint)
                 Knob(id: PID.glide, label: "GLIDE", size: 30, tint: tint, format: Names.seconds)
             }
@@ -284,10 +291,11 @@ struct ModulatorsModule: View {
             HStack(spacing: 0) {
                 ForEach(0..<PID.lfos, id: \.self) { n in
                     let routes = m.routes.filter { $0.lfo == n }.count
-                    Button { m.selectedLfo = n } label: {
+                    let on = n == l && !m.showBreath
+                    Button { m.selectedLfo = n; m.showBreath = false } label: {
                         HStack(spacing: 6) {
                             Text("LFO \(n + 1)").font(Theme.label(12, .heavy)).tracking(0.8)
-                                .foregroundColor(n == l ? Theme.text : Theme.dim)
+                                .foregroundColor(on ? Theme.text : Theme.dim)
                             Text("\(routes)").font(Theme.mono(9)).foregroundColor(Theme.dim)
                             LFOLamp(lfo: n)
                                 .padding(4)
@@ -297,11 +305,21 @@ struct ModulatorsModule: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 28)
-                        .background(n == l ? Theme.p.module : Theme.p.header)
-                        .overlay(alignment: .bottom) { Rectangle().fill(n == l ? Theme.lfo(n) : .clear).frame(height: 2) }
+                        .background(on ? Theme.p.module : Theme.p.header)
+                        .overlay(alignment: .bottom) { Rectangle().fill(on ? Theme.lfo(n) : .clear).frame(height: 2) }
                     }
                     .buttonStyle(.plain)
                 }
+                Button { m.showBreath = true } label: {
+                    Text("BREATHE").font(Theme.label(12, .heavy)).tracking(0.8)
+                        .foregroundColor(m.showBreath ? Theme.text : Theme.dim)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(m.showBreath ? Theme.p.module : Theme.p.header)
+                        .overlay(alignment: .bottom) { Rectangle().fill(m.showBreath ? Theme.b : .clear).frame(height: 2) }
+                }
+                .buttonStyle(.plain)
+                .help("How Choir B's singers breathe, each in turn")
                 Spacer()
                 Button { m.lfoAssign.toggle() } label: {
                     Text(m.lfoAssign ? "ASSIGNING LFO \(l + 1)" : "ASSIGN")
@@ -316,6 +334,10 @@ struct ModulatorsModule: View {
             }
             .background(Theme.p.header)
 
+            if m.showBreath {
+                BreathePanel()
+                    .frame(maxHeight: .infinity)
+            } else {
             HStack(spacing: 0) {
                 VStack(spacing: 4) {
                     ForEach(Names.lfoShapes.indices, id: \.self) { s in
@@ -347,6 +369,7 @@ struct ModulatorsModule: View {
                 .background(Theme.p.deck)
             }
             .frame(maxHeight: .infinity)
+            }
 
             Text("Drag an LFO's dot onto a knob, or ⌥-drag a knob, to route it.  Right-click a knob to remove a route.  The MATRIX tab lists them all.")
                 .font(Theme.label(10, .medium)).foregroundColor(Theme.dim)
@@ -668,6 +691,44 @@ struct StepHighlight: View {
         Live { _ in
             RoundedRectangle(cornerRadius: 4)
                 .stroke(Int(drone_get_seq_step(m.dsp)) == step ? Theme.p.seq : Theme.p.line, lineWidth: 1.5)
+        }
+    }
+}
+
+// MARK: - Breathing (Choir B)
+
+struct BreathePanel: View {
+    @EnvironmentObject var m: SynthModel
+
+    var body: some View {
+        let tint = Theme.b
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Each singer of Choir B sings a phrase, lets go, breathes in and comes in again, each at its own moment.")
+                    .font(Theme.label(10, .medium)).foregroundColor(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Knob(id: PID.breathe, label: "BREATHE", size: 32, tint: tint, onDeck: false)
+            }
+            .padding(8)
+            .frame(width: 104)
+            .background(Theme.p.module)
+
+            BreathView().background(Theme.p.display)
+
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Knob(id: PID.brPhrase, label: "PHRASE", size: 28, tint: tint, format: Names.seconds)
+                    Knob(id: PID.brVariety, label: "VARIETY", size: 28, tint: tint)
+                }
+                HStack(spacing: 6) {
+                    Knob(id: PID.brInhale, label: "INHALE", size: 28, tint: tint, format: Names.seconds)
+                    Knob(id: PID.brAtOnce, label: "AT ONCE", size: 28, tint: tint)
+                }
+            }
+            .frame(width: 140)
+            .frame(maxHeight: .infinity)
+            .background(Theme.p.deck)
         }
     }
 }

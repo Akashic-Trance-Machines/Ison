@@ -37,6 +37,8 @@ static void p_init(float *v, float *m)
         {DP_SEQ_ON, 0}, {DP_SEQ_BPM, 60}, {DP_SEQ_BEATS, 4}, {DP_SEQ_LEN, 4},
         {DP_SEQ_DEG0, 0}, {DP_SEQ_DEG0 + 1, 3}, {DP_SEQ_DEG0 + 2, 4}, {DP_SEQ_DEG0 + 3, 5},
         {DP_SEQ_DEG0 + 4, 0}, {DP_SEQ_DEG0 + 5, 3}, {DP_SEQ_DEG0 + 6, 4}, {DP_SEQ_DEG0 + 7, 0},
+        // breathing: off; when on, phrases of about 12 s, a fifth of the singers breathing at once
+        {DP_BREATHE, 0}, {DP_BR_PHRASE, 12}, {DP_BR_VARIETY, 0.4f}, {DP_BR_INHALE, 1.5f}, {DP_BR_ATONCE, 0.2f},
     };
     static const Set a[] = {
         {A(DV_CHORD), 2}, {A(DV_OCT), -1}, {A(DV_SPREAD), 0.25f}, {A(DV_FLUTTER), 0.3f}, {A(DV_WAVE), 1},
@@ -64,6 +66,7 @@ static void p_monks(float *v, float *m)
     static const Set s[] = {
         {DP_KEY, 2}, {DP_SCALE, 2}, {DP_LFO_SHAPE, 3}, {DP_LFO_SPEED, 0.22f}, {DP_LFO_DEPTH, 0.9f},
         {DP_REVERB, 0.85f}, {DP_REV_DECAY, 0.85f}, {DP_SPEED, 0.35f}, {DP_BREATH, 0.3f}, {DP_SHIMMER, 0.15f},
+        {DP_BREATHE, 0.6f}, {DP_BR_PHRASE, 14}, // the monks breathe in turn
         {B(DV_STEREO), 0.8f},
         {A(DV_CHORD), 1}, {A(DV_OCT), -1}, {A(DV_WAVE), 1}, {A(DV_POS), 0.25f}, {A(DV_SWARM), 0.3f},
         {A(DV_DETUNE), 0.15f}, {A(DV_LPF), 0.4f}, {A(DV_VOL), 0.45f}, {A(DV_CHORUS), 0.2f},
@@ -117,7 +120,7 @@ static void p_glass(float *v, float *m)
     p_init(v, m);
     static const Set s[] = {
         {DP_KEY, 4}, {DP_SCALE, 4}, {DP_LFO_SHAPE, 1}, {DP_LFO_SPEED, 0.25f},
-        {DP_REVERB, 0.75f}, {DP_REV_DECAY, 0.75f}, {DP_WIDTH, 1}, {DP_SHIMMER, 0.35f},
+        {DP_REVERB, 0.75f}, {DP_REV_DECAY, 0.75f}, {DP_WIDTH, 1}, {DP_SHIMMER, 0.35f}, {DP_BREATHE, 0.4f},
         {A(DV_STEREO), 0.9f}, {B(DV_STEREO), 0.9f},
         {A(DV_CHORD), 4}, {A(DV_OCT), 0}, {A(DV_SPREAD), 0.5f}, {A(DV_WAVE), 4}, {A(DV_POS), 0.3f},
         {A(DV_SWARM), 0.6f}, {A(DV_LPF), 0.7f}, {A(DV_VOL), 0.45f}, {A(DV_CHORUS), 0.5f},

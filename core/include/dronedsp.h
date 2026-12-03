@@ -19,9 +19,12 @@ extern "C" {
 #define DRONE_NUM_VOWELS 9
 #define DRONE_NUM_LFO_SHAPES 4
 #define DRONE_NUM_LFOS 3
-#define DRONE_OSC_PER_VOICE 30
+#ifndef DRONE_MAX_LAYERS
+#define DRONE_MAX_LAYERS 24     // swarm layers (singers) per chord tone the engine can play; the FM-1 builds with 6
+#endif
+#define DRONE_DEFAULT_LAYERS 6  // what it plays until told otherwise (drone_set_max_layers)
+#define DRONE_OSC_PER_VOICE (5 * DRONE_MAX_LAYERS)
 #define DRONE_NUM_FORMANTS 5
-#define DRONE_MAX_LAYERS 6
 #define DRONE_SEQ_STEPS 8
 
 // Global parameters
@@ -55,7 +58,12 @@ enum {
     DP_SEQ_LEN,     // 1..DRONE_SEQ_STEPS steps in the loop
     DP_SEQ_DEG0,    // .. +7: each step's scale degree, 0..6 (I..VII)
     DP_SEQ_OCT0 = DP_SEQ_DEG0 + DRONE_SEQ_STEPS, // .. +7: each step pushed or pulled an octave, -1..1
-    DP_VOICE_BASE = DP_SEQ_OCT0 + DRONE_SEQ_STEPS
+    DP_BREATHE = DP_SEQ_OCT0 + DRONE_SEQ_STEPS, // 0..1 how deep voice B's singers breathe (0: they never do)
+    DP_BR_PHRASE,   // 3..30 s a phrase sung between breaths, on average
+    DP_BR_VARIETY,  // 0..1 how much the singers' phrases differ
+    DP_BR_INHALE,   // 0.3..4 s a breath
+    DP_BR_ATONCE,   // 0..1 the share of the singers that may breathe at the same time
+    DP_VOICE_BASE
 };
 
 // Per-voice parameters: id = DP_VOICE_BASE + voice * DV_COUNT + DV_x
@@ -89,6 +97,7 @@ enum { DP_COUNT = DP_VOICE_BASE + 2 * DV_COUNT };
 // Parameter sets saved by earlier versions (their count), which drone_migrate reads.
 #define DRONE_COUNT_V1 54
 #define DRONE_COUNT_V2 57
+#define DRONE_COUNT_V3 85
 
 typedef struct DroneEngine DroneEngine;
 
@@ -114,7 +123,8 @@ void drone_destroy(DroneEngine *e);
 int drone_idle(DroneEngine *e, int maxFrames);
 // Builds both voices' current wavetables at once (before the audio starts, or with it stopped).
 void drone_prepare(DroneEngine *e);
-// CPU governor: swarm layers per chord tone, 1..DRONE_MAX_LAYERS (default all).
+// Swarm layers (singers) per chord tone, 1..DRONE_MAX_LAYERS (default DRONE_DEFAULT_LAYERS): the
+// SWARM / CHOIR knob fades them in up to this many. Also the FM-1's CPU governor.
 void drone_set_max_layers(DroneEngine *e, int layers);
 int drone_get_max_layers(const DroneEngine *e);
 
@@ -156,6 +166,10 @@ void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out
 int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gain, float *cents);
 // Per-oscillator stereo position of a voice, -1 (left) .. 1 (right).
 void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan);
+// Per-oscillator breath of a voice: how much of it sings now, 0..1, or -1 while it breathes in.
+void drone_get_osc_breath(const DroneEngine *e, int voice, float *out);
+// Oscillators per voice (5 chord tones x DRONE_MAX_LAYERS): the length of the per-oscillator arrays.
+int drone_osc_per_voice(void);
 // Current formants of a voice (left singer).
 void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, float *q);
 // Semitone offsets (from the key) of a chord in a scale. Returns the note count.
@@ -178,7 +192,7 @@ const char *drone_preset_name(int i);
 // Fills DP_COUNT values and DRONE_NUM_LFOS * DP_COUNT LFO amounts (LFO 1's first).
 void drone_preset_get(int i, float *values, float *mods);
 // A saved set of n values (mods = 0) or LFO 1 amounts (mods = 1) in this version's layout
-// (DP_COUNT): the same count is copied, an earlier version's (DRONE_COUNT_V1, _V2) is moved
+// (DP_COUNT): the same count is copied, an earlier version's (DRONE_COUNT_V1, _V2, _V3) is moved
 // and its new parameters get Init's values. Returns 0 for a count it does not know.
 int drone_migrate(const float *in, int n, float *out, int mods);
 

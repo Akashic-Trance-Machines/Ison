@@ -12,7 +12,11 @@ enum PID {
     static let revDecay = g(DP_REV_DECAY), voiceSize = g(DP_VOICE_SIZE), breath = g(DP_BREATH)
     static let width = g(DP_WIDTH), power = g(DP_POWER), shimmer = g(DP_SHIMMER)
     static let seqOn = g(DP_SEQ_ON), seqBpm = g(DP_SEQ_BPM), seqBeats = g(DP_SEQ_BEATS), seqLen = g(DP_SEQ_LEN)
+    static let breathe = g(DP_BREATHE), brPhrase = g(DP_BR_PHRASE), brVariety = g(DP_BR_VARIETY)
+    static let brInhale = g(DP_BR_INHALE), brAtOnce = g(DP_BR_ATONCE)
     static let count = g(DP_COUNT)
+    /// Oscillators per voice (5 chord tones x the most singers a note the engine has): per-oscillator arrays.
+    static let oscs = Int(drone_osc_per_voice())
     static let lfos = g(DRONE_NUM_LFOS)
     static let steps = g(DRONE_SEQ_STEPS)
     /// LFO n's shape (0), speed (1) or depth (2)
@@ -133,8 +137,11 @@ enum Names {
         }
         if id >= PID.seqDeg(0) && id < PID.seqDeg(PID.steps) { return "Seq step \(id - PID.seqDeg(0) + 1)" }
         if id >= PID.seqOct(0) && id < PID.seqOct(PID.steps) { return "Seq oct \(id - PID.seqOct(0) + 1)" }
+        if id >= PID.breathe && id <= PID.brAtOnce {
+            return ["Breathe", "Breath phrase", "Breath variety", "Inhale", "Breathing at once"][id - PID.breathe]
+        }
         let g = ["Key", "Scale", "LFO 1 shape", "LFO 1 speed", "LFO 1 depth", "Reverb", "Volume", "Motion",
-                 "A4", "Tuning", "Glide", "Decay", "Size", "Breath", "Width", "Power", "Shimmer",
+                 "A4", "Tuning", "Glide", "Decay", "Size", "Air", "Width", "Power", "Shimmer",
                  "LFO 2 shape", "LFO 2 speed", "LFO 2 depth", "LFO 3 shape", "LFO 3 speed", "LFO 3 depth",
                  "Seq on", "Seq BPM", "Seq beats", "Seq length"]
         return g.indices.contains(id) ? g[id] : "?"
@@ -142,7 +149,8 @@ enum Names {
 
     /// The parameters an LFO may move, in the order the matrix offers them.
     static let destinations: [Int] = {
-        var d = [PID.voiceSize, PID.reverb, PID.shimmer, PID.revDecay, PID.width, PID.speed, PID.breath,
+        var d = [PID.voiceSize, PID.reverb, PID.shimmer, PID.revDecay, PID.width, PID.speed, PID.breath, PID.breathe,
+                 PID.brPhrase,
                  PID.lfo(0, 1), PID.lfo(0, 2), PID.lfo(1, 1), PID.lfo(1, 2), PID.lfo(2, 1), PID.lfo(2, 2), PID.seqBpm]
         for v in [VA, VB] {
             d += [v.pos, v.swarm, v.detune, v.flutter, v.spread, v.stereo, v.lpf, v.res, v.drive, v.vol, v.chorus,
@@ -200,6 +208,15 @@ final class SynthModel: ObservableObject {
     @Published private(set) var mods: [Float]
     @Published var lfoAssign = false
     @Published var selectedLfo = 0
+    /// The modulators' BREATHE tab is shown (instead of the selected LFO).
+    @Published var showBreath = false
+    /// Singers per chord tone: the SWARM / CHOIR knobs fade them in up to this many (1..DRONE_MAX_LAYERS).
+    @Published var voices: Int {
+        didSet {
+            drone_set_max_layers(dsp, Int32(voices))
+            store.set(voices, forKey: "voices")
+        }
+    }
     @Published var tab: Tab = .voices
     @Published var showSettings = false
     @Published var presetName = ""
@@ -225,8 +242,13 @@ final class SynthModel: ObservableObject {
         values = [Float](repeating: 0, count: PID.count)
         mods = [Float](repeating: 0, count: PID.lfos * PID.count)
         defaults = Presets.base().values
-        dark = store.object(forKey: "dark") as? Bool ?? true
-        ThemeStore.dark = dark
+        let saved = UserDefaults.standard
+        let isDark = saved.object(forKey: "dark") as? Bool ?? true
+        let singers = max(1, min(Int(DRONE_MAX_LAYERS), saved.object(forKey: "voices") as? Int ?? Int(DRONE_DEFAULT_LAYERS)))
+        dark = isDark
+        voices = singers
+        ThemeStore.dark = isDark
+        drone_set_max_layers(dsp, Int32(singers))
 
         if !restore() { load(Presets.all[1].make(), name: Presets.all[1].name, morph: false) }
         // build both voices' wavetables before the audio starts

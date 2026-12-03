@@ -140,6 +140,48 @@ int main(void)
         drone_destroy(e);
     }
 
+    printf("breathing: Monks (BREATHE 0.6), 12 singers on one note, a fifth of them at once, 90 s\n");
+    {
+        e = make(1);
+        drone_set_max_layers(e, 12);
+        drone_set_param(e, VP(1, DV_CHORD), 0);
+        drone_set_param(e, VP(1, DV_SWARM), 1);
+        drone_set_param(e, DP_BR_ATONCE, 0.2f);
+        int nosc = drone_osc_per_voice(), most = 0, breathed[256] = {0};
+        float br[256];
+        double lo = 1e9, hi = 0, mean = 0;
+        for (int i = 0; i < 60; i++) win_rms(e);
+        for (int i = 0; i < 900; i++) {
+            double x = win_rms(e);
+            mean += x / 900;
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+            drone_get_osc_breath(e, 1, br);
+            int now = 0;
+            for (int k = 0; k < nosc; k++)
+                if (br[k] < 0.5f) {
+                    now++;
+                    breathed[k] = 1;
+                }
+            if (now > most) most = now;
+        }
+        int singers = 0, did = 0;
+        float midi[256], gain[256], cents[256];
+        drone_get_osc_state(e, 1, midi, gain, cents);
+        for (int k = 0; k < nosc; k++)
+            if (gain[k] > 0.01f) {
+                singers++;
+                did += breathed[k];
+            }
+        int limit = (int)(0.2f * singers + 0.5f), want = nosc / 5 < 12 ? nosc / 5 : 12;
+        if (limit < 1) limit = 1;
+        int ok = singers == want && did == singers && most <= limit + 1;
+        printf("  %d singers, %d breathed, at most %d breathing at once (limit %d); level %.1f .. %.1f dB around %.1f  %s\n",
+               singers, did, most, limit, 20 * log10(lo), 20 * log10(hi), 20 * log10(mean), ok ? "ok" : "FAIL");
+        fails += !ok;
+        drone_destroy(e);
+    }
+
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }

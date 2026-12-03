@@ -93,14 +93,16 @@ struct Knob: View {
                     Button("Reset value") { m.set(id, m.defaults[id]) }
                 }
 
-            Text(label)
-                .font(Theme.label(10, .heavy))
-                .tracking(0.6)
-                .foregroundColor(labelColor)
-                .lineLimit(1)
-                .fixedSize()
+            if !label.isEmpty {
+                Text(label)
+                    .font(Theme.label(10, .heavy))
+                    .tracking(0.6)
+                    .foregroundColor(labelColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
 
-            Group {
+            if !label.isEmpty { Group {
                 if editing && st.modDrag {
                     Text(String(format: "LFO %d %+d%%", m.selectedLfo + 1, Int((mods[m.selectedLfo] * 100).rounded())))
                         .foregroundColor(Theme.lfo(m.selectedLfo))
@@ -115,7 +117,7 @@ struct Knob: View {
             .font(Theme.mono(9, .semibold))
             .lineLimit(1)
             .fixedSize()
-            .frame(height: 11)
+            .frame(height: 11) }
         }
     }
 }
@@ -338,7 +340,7 @@ struct Module<Header: View, Fields: View, Display: View, Deck: View>: View {
                 .frame(maxWidth: .infinity)
                 .background(Theme.p.display)
                 .clipped()
-            VStack(spacing: 4) { deck }
+            VStack(spacing: 2) { deck }
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.p.deck)

@@ -4,7 +4,7 @@ id_prefix = "FM-1_73"          # package identity: dev FM-1_7300, releases FM-1_
 usb_manufacturer = "Akashic Trance Machines"
 usb_product = "DRONE SYNTH FM-1"
 o2 = ["dsp.c"]                 # the shared DSP core (../core), compiled at -O2
-o2_cflags = ["-DDRONE_NO_LIBM", "-DDRONE_NO_MALLOC", "-DDRONE_NO_LIBC", "-DDRONE_SINGLE_CORE", "-DDRONE_GHOSTS=8"]
+o2_cflags = ["-DDRONE_NO_LIBM", "-DDRONE_NO_MALLOC", "-DDRONE_NO_LIBC", "-DDRONE_SINGLE_CORE", "-DDRONE_GHOSTS=8", "-DDRONE_MAX_LAYERS=6"]
 include = ["../core/include"]
 words = "words.tsv"
 ble = false                    # no Bluetooth: its RAM goes to the drone engine

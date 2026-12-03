@@ -25,7 +25,7 @@
 #include "dronedsp.h"
 
 #define SR_FM1 44117.647f                /* the FM-1's real rate: 24 MHz / 544 */
-#define DSP_MEM (244u * 1024u)
+#define DSP_MEM (248u * 1024u)
 
 static uint8_t dsp_mem[DSP_MEM] PLAT_POOL __attribute__((aligned(8)));
 static DroneEngine *eng;
@@ -171,7 +171,12 @@ static const char *param_label(int id)
     case DP_GLIDE: return "GLIDE";
     case DP_REV_DECAY: return "DECAY";
     case DP_VOICE_SIZE: return "SIZE";
-    case DP_BREATH: return "BREATH";
+    case DP_BREATH: return "AIR";
+    case DP_BREATHE: return "BREATHE";
+    case DP_BR_PHRASE: return "PHRASE";
+    case DP_BR_VARIETY: return "VARIETY";
+    case DP_BR_INHALE: return "INHALE";
+    case DP_BR_ATONCE: return "AT ONCE";
     case DP_WIDTH: return "WIDTH";
     case DP_POWER: return "POWER";
     case DP_SHIMMER: return "SHIMMER";
@@ -257,6 +262,8 @@ static void param_text(int id, float v, char *b)
     case DP_TUNE_REF: tfix(v, 1, b); return;
     case DP_JUST: tcpy(b, i ? "JUST" : "EQUAL", 8); return;
     case DP_GLIDE:
+    case DP_BR_PHRASE:
+    case DP_BR_INHALE:
         tfix(v, 1, b);
         tcat(b, "S");
         return;
@@ -596,7 +603,7 @@ static const page_t PG_VOICE[5] = {
     {"OSC", {CUR(DV_WAVE), CUR(DV_POS), CUR(DV_SWARM), CUR(DV_DETUNE)}},
     {"FILTER", {CUR(DV_LPF), CUR(DV_RES), CUR(DV_DRIVE), CUR(DV_VOL)}},
     {"VOWEL", {CUR(DV_VOWEL1), CUR(DV_VMIX), CUR(DV_VRES), CUR(DV_VOWEL2)}},
-    {"VOICE", {CUR(DV_VOWEL_ON), CUR(DV_LOWS), DP_VOICE_SIZE, DP_BREATH}},
+    {"VOICE", {CUR(DV_VOWEL_ON), CUR(DV_LOWS), DP_VOICE_SIZE, DP_BREATHE}},
 };
 static const page_t PG_FX[2] = {{"FX", {VA(DV_CHORUS), VB(DV_CHORUS), DP_REVERB, DP_REV_DECAY}},
                                 {"SPACE", {VA(DV_STEREO), VB(DV_STEREO), DP_SHIMMER, DP_WIDTH}}};
@@ -610,6 +617,7 @@ static const page_t PG_SEQ[2] = {{"STEPS", {SPEC_STEP, SPEC_DEG, SPEC_OCT, DP_SE
                                  {"TIME", {DP_SEQ_ON, DP_SEQ_BPM, DP_SEQ_BEATS, SPEC_FOLLOW}}};
 /* the parameters an LFO may move, in the order MATRIX offers them */
 static const int16_t DEST[] = {DP_VOICE_SIZE, DP_REVERB, DP_SHIMMER, DP_REV_DECAY, DP_WIDTH, DP_SPEED, DP_BREATH,
+                               DP_BREATHE, DP_BR_PHRASE,
                                DP_LFO_SPEED, DP_LFO_DEPTH, DP_LFO2_SPEED, DP_LFO2_DEPTH, DP_LFO3_SPEED, DP_LFO3_DEPTH,
                                DP_SEQ_BPM,
                                VA(DV_POS), VA(DV_SWARM), VA(DV_DETUNE), VA(DV_FLUTTER), VA(DV_SPREAD), VA(DV_STEREO),
@@ -626,7 +634,7 @@ static const int16_t GLOBAL_ROWS[] = {DP_GLIDE, DP_SPEED, DP_WIDTH, DP_VOLUME, D
 
 static struct {
     int sec, part, vpage[2], fxpage;
-    int lfo, lfopage;                    /* LFO: the LFO shown, MATRIX (1) or not */
+    int lfo, lfopage;                    /* LFO: the LFO shown; page 0 the LFO, 1 BREATHE, 2 MATRIX */
     int mrow, mlfo, mdest;               /* MATRIX: the row; a new route's LFO and destination */
     int seqpage, sstep;                  /* SEQ: STEPS or TIME, the step being edited */
     int glob;                            /* GLOBAL: the row */
@@ -670,7 +678,10 @@ static int knob_id(int i)                /* the parameter knob i turns on this p
     if (ui.sec == SEC_GLOBAL || ui.sec == SEC_SAVE)
         return -1;
     if (ui.sec == SEC_LFO)                /* the LFO shown: shape, speed, depth; and MOTION. MATRIX: its own knobs */
-        return ui.lfopage ? -1 : i < 3 ? drone_lfo_param(ui.lfo, i) : DP_SPEED;
+    {
+        static const int16_t BREATHE_K[4] = {DP_BR_PHRASE, DP_BR_VARIETY, DP_BR_INHALE, DP_BR_ATONCE};
+        return ui.lfopage == 2 ? -1 : ui.lfopage == 1 ? BREATHE_K[i] : i < 3 ? drone_lfo_param(ui.lfo, i) : DP_SPEED;
+    }
     k = cur_page()->k[i];
     if (k == SPEC_DEG)
         return DP_SEQ_DEG0 + ui.sstep;
@@ -1149,7 +1160,7 @@ static void input(void)
                 ui.fxpage = ((ui.fxpage + (int)e) % 2 + 2) % 2;
                 redraw_all();
             } else if (ui.sec == SEC_LFO) {
-                ui.lfopage = ((ui.lfopage + (int)e) % 2 + 2) % 2;
+                ui.lfopage = ((ui.lfopage + (int)e) % 3 + 3) % 3;
                 redraw_all();
             } else if (ui.sec == SEC_SEQ) {
                 ui.seqpage = ((ui.seqpage + (int)e) % 2 + 2) % 2;
@@ -1179,7 +1190,7 @@ static void input(void)
                 save_turn(i, (int)e);
             else if (ui.sec == SEC_GLOBAL)
                 global_turn((int)e, a);
-            else if (ui.sec == SEC_LFO && ui.lfopage)
+            else if (ui.sec == SEC_LFO && ui.lfopage == 2)
                 matrix_turn(i, (int)e, a);
             else if (knob_spec(i) == SPEC_STEP) {
                 char t[8];
@@ -1287,7 +1298,8 @@ static void draw_top(void)
         if (ui.sec == SEC_VOICE)
             tcat(t, ui.part ? " B" : " A");
         if (ui.sec == SEC_LFO)
-            tcpy(t, ui.lfopage ? "MATRIX" : ui.lfo == 0 ? "LFO 1" : ui.lfo == 1 ? "LFO 2" : "LFO 3", sizeof t);
+            tcpy(t, ui.lfopage == 2 ? "MATRIX" : ui.lfopage ? "BREATHE" : ui.lfo == 0 ? "LFO 1" : ui.lfo == 1 ? "LFO 2" : "LFO 3",
+                 sizeof t);
         x = cv_text(8, 6, &FONT_B, t, c);
         if (ui.lfo_down && ui.sec != SEC_LFO)
             cv_text(x + 8, 9, &FONT_XS, ui.lfo == 0 ? "LFO 1 AMOUNT" : ui.lfo == 1 ? "LFO 2 AMOUNT" : "LFO 3 AMOUNT",
@@ -1312,8 +1324,8 @@ static void draw_top(void)
         static const char *const NAMES[5] = {"PITCH", "OSC", "FILTER", "VOWEL", "VOICE"};
         pills(NAMES, voice_pages(ui.part), ui.vpage[ui.part], c);
     } else if (ui.sec == SEC_LFO) {
-        static const char *const NAMES[4] = {"LFO 1", "LFO 2", "LFO 3", "MATRIX"};
-        pills(NAMES, 4, ui.lfopage ? 3 : ui.lfo, c);
+        static const char *const NAMES[5] = {"LFO1", "LFO2", "LFO3", "BREATHE", "MATRIX"};
+        pills(NAMES, 5, ui.lfopage ? 2 + ui.lfopage : ui.lfo, c);
     } else if (ui.sec == SEC_SEQ) {
         static const char *const NAMES[2] = {"STEPS", "TIME"};
         pills(NAMES, 2, ui.seqpage, c);
@@ -1615,6 +1627,48 @@ static void dest_name(int id, char *b)
     }
 }
 
+/* BREATHE: voice B's singers, a row each, the last seconds scrolling: sung (height), breathing in (a low red line) */
+#define BR_COLS 110
+static int8_t br_hist[DRONE_OSC_PER_VOICE][BR_COLS];
+static uint32_t br_at;
+static void br_record(void)              /* a column every 100 ms, whatever is on the screen */
+{
+    float br[DRONE_OSC_PER_VOICE];
+    int i, k;
+    uint32_t now = plat_ms();
+    if (now - br_at < 100u)
+        return;
+    br_at = now;
+    drone_get_osc_breath(eng, 1, br);
+    for (k = 0; k < DRONE_OSC_PER_VOICE; k++) {
+        for (i = 0; i < BR_COLS - 1; i++)
+            br_hist[k][i] = br_hist[k][i + 1];
+        br_hist[k][BR_COLS - 1] = (int8_t)(br[k] < 0.0f ? -1 : (int)(br[k] * 100.0f));
+    }
+}
+
+static void pic_breathe(void)
+{
+    int i, k, rows = 0, idx[DRONE_OSC_PER_VOICE];
+    drone_get_osc_state(eng, 1, osc_m, osc_g, osc_c);
+    for (k = 0; k < DRONE_OSC_PER_VOICE; k++)
+        if (osc_g[k] > 0.01f && rows < 12)
+            idx[rows++] = k;
+    for (i = 0; i < rows; i++) {
+        int32_t y = 4 + i * (DISP_H - 8) / (rows ? rows : 1), h = (DISP_H - 8) / (rows ? rows : 1) - 1, c;
+        for (c = 0; c < BR_COLS; c++) {
+            int v = br_hist[idx[i]][c];
+            int32_t x = 10 + c * 2;
+            if (v < 0)
+                cv_rect(x, y + h - 1, 2, 1, K_FX);
+            else if (v > 0)
+                cv_rect(x, y + h - v * h / 100, 2, v * h / 100, v > 98 ? K_B : RGB(50, 110, 114));
+        }
+    }
+    if (pget(DP_BREATHE) <= 0.0f)
+        text_c(120, DISP_H / 2 - 8, &FONT_B, "BREATHE IS OFF: VOICE B", K_GRAY);
+}
+
 static void pic_matrix(void)
 {
     int first, i;
@@ -1867,8 +1921,10 @@ static void draw_disp(void)
         }
         break;
     case SEC_LFO:
-        if (ui.lfopage)
+        if (ui.lfopage == 2)
             pic_matrix();
+        else if (ui.lfopage == 1)
+            pic_breathe();
         else
             pic_lfo();
         break;
@@ -1979,7 +2035,7 @@ static void draw_deck(void)
             text_c(30 + i * 60, 50, &FONT_XS, L[i], K_TEXT);
         }
         text_c(210, 50, &FONT_XS, "K1-K3", K_DIM);
-    } else if (ui.sec == SEC_LFO && ui.lfopage) {   /* MATRIX: the row and what it does */
+    } else if (ui.sec == SEC_LFO && ui.lfopage == 2) {   /* MATRIX: the row and what it does */
         static const char *const L[4] = {"ROW", "LFO", "WHERE", "AMOUNT"};
         int l = ui.mlfo, id = DEST[ui.mdest];
         float a = 0.0f;
@@ -2117,6 +2173,7 @@ void app_frame(void)
     speak();
     drone_idle(eng, 2);                  /* a voice's wavetable, rebuilt after its WAVE changed */
     lfo_record();
+    br_record();
     cpu_guard(now);
 
     /* PRESETS rests: the preset loads */
@@ -2200,6 +2257,8 @@ int app_expect(const char *what, int *got)
         *got = ival(pget(VA(DV_CHORUS)) * 100.0f);
     else if (!strcmp(what, "lfo"))
         *got = ui.lfo;
+    else if (!strcmp(what, "breathe"))
+        *got = ival(pget(DP_BREATHE) * 100.0f);
     else if (!strcmp(what, "lfopage"))
         *got = ui.lfopage;
     else if (!strcmp(what, "seqpage"))

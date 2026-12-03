@@ -114,10 +114,10 @@ struct VowelView: View {
                     let db = 20 * log10(max(s, 1e-4))
                     return bottom - CGFloat(max(0, min(1, (db + 42) / 44))) * (bottom - top)
                 }
-                var mid = [Float](repeating: 0, count: 32), gain = mid, cents = mid
+                var mid = [Float](repeating: 0, count: PID.oscs), gain = mid, cents = mid
                 _ = drone_get_osc_state(m.dsp, 1, &mid, &gain, &cents)
                 var root: Float = 200
-                for i in 0..<30 where gain[i] > 0.05 { root = min(root, mid[i]) }
+                for i in 0..<PID.oscs where gain[i] > 0.05 { root = min(root, mid[i]) }
                 let f0 = m.values[PID.tuneRef] * powf(2, (root - 69) / 12)
                 if root < 200 {
                     var k: Float = 1
@@ -202,11 +202,11 @@ struct SpaceView: View {
                 ctx.fill(Path(CGRect(x: size.width / 2, y: 0, width: 1, height: size.height)), with: .color(Theme.p.line))
                 ctx.draw(text("L", 9, Theme.dim), at: CGPoint(x: 9, y: 10))
                 ctx.draw(text("R", 9, Theme.dim), at: CGPoint(x: size.width - 9, y: 10))
-                var mid = [Float](repeating: 0, count: 32), gain = mid, cents = mid, pan = mid
+                var mid = [Float](repeating: 0, count: PID.oscs), gain = mid, cents = mid, pan = mid
                 for v in 0..<2 {
                     _ = drone_get_osc_state(m.dsp, Int32(v), &mid, &gain, &cents)
                     drone_get_osc_pan(m.dsp, Int32(v), &pan)
-                    for i in 0..<30 where gain[i] > 0.03 {
+                    for i in 0..<PID.oscs where gain[i] > 0.03 {
                         let g = CGFloat(min(gain[i], 1))
                         let x = size.width / 2 + CGFloat(pan[i]) * (size.width / 2 - 12)
                         let y = size.height - 8 - CGFloat((mid[i] - 24) / 72) * (size.height - 16)
@@ -262,11 +262,11 @@ struct KeyView: View {
                     ctx.fill(Path(CGRect(x: nx(Float(midi)) - 1.2, y: strip.minY, width: 2.4, height: strip.height)),
                              with: .color(Theme.p.grid))
                 }
-                var mid = [Float](repeating: 0, count: 32), gain = mid, cents = mid
+                var mid = [Float](repeating: 0, count: PID.oscs), gain = mid, cents = mid
                 for v in 0..<2 {
                     _ = drone_get_osc_state(m.dsp, Int32(v), &mid, &gain, &cents)
                     let y0 = v == 0 ? strip.minY : strip.midY + 1, h = strip.height / 2 - 1
-                    for i in 0..<30 where gain[i] > 0.01 {
+                    for i in 0..<PID.oscs where gain[i] > 0.01 {
                         let g = CGFloat(min(gain[i], 1))
                         ctx.fill(Path(CGRect(x: nx(mid[i] + cents[i] / 100) - 0.8, y: y0 + h * (1 - g), width: 1.6, height: h * g)),
                                  with: .color(Theme.voice(v).opacity(Double(0.35 + 0.65 * g))))
@@ -363,4 +363,68 @@ struct Meter: View {
             }
         }
     }
+}
+
+// MARK: - Breathing: each singer of Choir B, a row; the last seconds scrolling
+
+final class BreathHistory {
+    static let length = 240
+    var rows: [[Float]] = []
+    var last = Date.distantPast
+}
+
+struct BreathView: View {
+    @EnvironmentObject var m: SynthModel
+    @StateObject private var holder = BreathHolder()
+
+    var body: some View {
+        Live { date in
+            Canvas { ctx, size in
+                _ = date
+                drawGrid(&ctx, size, cols: 8, rows: 2)
+                let h = holder.history
+                var br = [Float](repeating: 0, count: PID.oscs), mid = br, gain = br, cents = br
+                drone_get_osc_breath(m.dsp, 1, &br)
+                _ = drone_get_osc_state(m.dsp, 1, &mid, &gain, &cents)
+                let singers = (0..<PID.oscs).filter { gain[$0] > 0.01 }
+                if Date().timeIntervalSince(h.last) > 0.08 { // a column every 80 ms
+                    h.last = Date()
+                    if h.rows.count != singers.count { h.rows = Array(repeating: [], count: singers.count) }
+                    for (r, k) in singers.enumerated() {
+                        h.rows[r].append(br[k])
+                        if h.rows[r].count > BreathHistory.length { h.rows[r].removeFirst() }
+                    }
+                }
+                let shown = min(h.rows.count, 24)
+                guard shown > 0 else {
+                    ctx.draw(Text("CHOIR B IS SILENT").font(Theme.label(11, .heavy)).foregroundColor(Theme.dim),
+                             at: CGPoint(x: size.width / 2, y: size.height / 2))
+                    return
+                }
+                let rowH = (size.height - 8) / CGFloat(shown), cw = (size.width - 12) / CGFloat(BreathHistory.length)
+                for r in 0..<shown {
+                    let y = 4 + CGFloat(r) * rowH, row = h.rows[r]
+                    for (i, v) in row.enumerated() {
+                        let x = 6 + CGFloat(BreathHistory.length - row.count + i) * cw
+                        if v < 0 {
+                            ctx.fill(Path(CGRect(x: x, y: y + rowH - 2, width: cw + 0.5, height: 2)), with: .color(Theme.p.fx.opacity(0.7)))
+                        } else {
+                            let bh = CGFloat(v) * (rowH - 1.5)
+                            ctx.fill(Path(CGRect(x: x, y: y + rowH - bh, width: cw + 0.5, height: bh)),
+                                     with: .color(Theme.b.opacity(v > 0.99 ? 0.75 : 0.4)))
+                        }
+                    }
+                }
+                let depth = m.values[PID.breathe]
+                if depth <= 0 {
+                    ctx.draw(Text("BREATHE IS OFF  ·  TURN IT UP IN CHOIR B").font(Theme.label(11, .heavy)).foregroundColor(Theme.text),
+                             at: CGPoint(x: size.width / 2, y: size.height / 2))
+                }
+            }
+        }
+    }
+}
+
+final class BreathHolder: ObservableObject {
+    let history = BreathHistory()
 }

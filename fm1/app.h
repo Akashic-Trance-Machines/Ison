@@ -6,6 +6,7 @@
 #define APP_NAME "DRONE SYNTH"
 #define APP_SPLASH_RGB RGB(98, 214, 219)
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz */
+#define DRONE_MAX_LAYERS 6               /* singers a note (the core's own default is 24): as dsp.c is built (fm1.toml) */
 
 /* the store: the current sound, the panel calibration (the platform's), the user presets; their flash offsets */
 enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_USER, OBJ_NOBJ };

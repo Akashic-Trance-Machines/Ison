@@ -108,7 +108,7 @@ static float d_atan(float x)
 // Sizes
 
 #ifndef DRONE_GHOSTS
-#define DRONE_GHOSTS 16    // per voice: oscillators fading out with an old note or wave
+#define DRONE_GHOSTS 48    // per voice: oscillators fading out with an old note or wave (the FM-1: 8)
 #endif
 #define NGHOST DRONE_GHOSTS
 #define NT DRONE_NUM_WAVES
@@ -205,14 +205,19 @@ static const float VOW_BW[DRONE_NUM_VOWELS][NFORM] = {
     {60, 100, 120, 130, 140},
 };
 
-// Swarm layer patterns.
-static const float DET_U[NUNI] = {0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 0.25f};
-static const float W_U[NUNI] = {0.0f, -1.0f, 1.0f, 2.0f, -2.0f, 1.5f};
+// Swarm layer patterns: the first six by hand (what the FM-1 plays), more made from them (layers_init).
+static const float DET6[6] = {0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 0.25f};
+static const float W6[6] = {0.0f, -1.0f, 1.0f, 2.0f, -2.0f, 1.5f};
+static const float PAN6[6] = {0.0f, -0.9f, 0.9f, -0.45f, 0.45f, -0.7f};
+static float DET_U[NUNI], W_U[NUNI], PAN_U[NUNI];
 static const float W_T[NTONES] = {0.0f, 1.0f, 0.0f, 1.0f, 1.5f};
 static const float BUS_SIZE[NBUS] = {0.96f, 1.05f};
 // Stereo places (DV_STEREO scales them): the layers fan out, the chord tones sit apart.
-static const float PAN_U[NUNI] = {0.0f, -0.9f, 0.9f, -0.45f, 0.45f, -0.7f};
 static const float PAN_T[NTONES] = {0.0f, 0.35f, -0.35f, 0.6f, -0.6f};
+
+// Breathing: a singer sings a phrase, lets go, breathes in (silent), comes in again.
+#define BR_RELEASE 0.8f
+#define BR_ATTACK 0.6f
 
 // Reverb geometry (seconds).
 static const float RV_LEN[RV_N] = {0.0323f, 0.0403f, 0.0503f, 0.0598f, 0.0728f, 0.0854f, 0.0989f, 0.1120f};
@@ -273,6 +278,8 @@ typedef struct {
     float wait;                              // a slot: seconds before it moves to its new note (-1: not waiting)
     float gPrevL, gPrevR, panL, panR;        // the last block's gains; a ghost's pan gains
     float dispGain, dispCents, dispMidi, dispPan;
+    int bst;                                 // breath: 0 singing, 1 letting go, 2 breathing in, 3 coming in
+    float bt, blen, bmul, bshow;             // time in the state, this phrase's length, gain factor, shown 0..1
     Wander w1, w2, w3, w4;
     float vibPh, vibRate;
     uint32_t rng;
@@ -363,10 +370,25 @@ struct DroneEngine {
 static float gSin[SIN_N];
 static int gSinInit;
 
+static float frac(float x) { return x - D_FLOOR(x); }
+
 static void sin_init(void)
 {
     if (gSinInit) return;
     for (int i = 0; i < SIN_N; i++) gSin[i] = D_SIN(TWO_PI_F * (float)i / (float)SIN_N);
+    // layers past the sixth: detunes and places spread by the golden ratio, the octave pattern repeated
+    for (int u = 0; u < NUNI; u++) {
+        if (u < 6) {
+            DET_U[u] = DET6[u];
+            W_U[u] = W6[u];
+            PAN_U[u] = PAN6[u];
+        } else {
+            float sg = (u & 1) ? 1.0f : -1.0f;
+            DET_U[u] = sg * (0.15f + 0.85f * frac((float)u * 0.618034f));
+            W_U[u] = W6[u % 6];
+            PAN_U[u] = -sg * (0.1f + 0.9f * frac((float)u * 0.381966f));
+        }
+    }
     gSinInit = 1;
 }
 
@@ -393,6 +415,8 @@ void drone_param_range(int id, float *lo, float *hi)
             case DP_SEQ_BPM: a = 20.0f; b = 200.0f; break;
             case DP_SEQ_BEATS: a = 1.0f; b = 16.0f; break;
             case DP_SEQ_LEN: a = 1.0f; b = (float)DRONE_SEQ_STEPS; break;
+            case DP_BR_PHRASE: a = 3.0f; b = 30.0f; break;
+            case DP_BR_INHALE: a = 0.3f; b = 4.0f; break;
             default: break;
             }
         }
@@ -413,7 +437,7 @@ void drone_param_range(int id, float *lo, float *hi)
 int drone_param_stepped(int id)
 {
     if (id < DP_VOICE_BASE) {
-        if (id >= DP_SEQ_DEG0 && id < DP_VOICE_BASE) return 1;
+        if (id >= DP_SEQ_DEG0 && id < DP_SEQ_OCT0 + DRONE_SEQ_STEPS) return 1; // (the steps' degrees and octaves)
         return id == DP_KEY || id == DP_SCALE || id == DP_LFO_SHAPE || id == DP_LFO2_SHAPE || id == DP_LFO3_SHAPE ||
                id == DP_JUST || id == DP_POWER || id == DP_SEQ_ON || id == DP_SEQ_BEATS || id == DP_SEQ_LEN;
     }
@@ -805,7 +829,7 @@ DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float 
     e->scratch = (float *)arena_take(&a, sizeof(float) * SCRATCH_FLOATS);
     e->audioMem = a.p + a.used;
     e->rng = 0xC0FFEEu;
-    e->maxLayers = NUNI;
+    e->maxLayers = DRONE_DEFAULT_LAYERS < NUNI ? DRONE_DEFAULT_LAYERS : NUNI;
     e->vowelTime = 0.07f;
     for (int i = 0; i < DP_COUNT; i++) {
         float lo, hi;
@@ -821,6 +845,10 @@ DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float 
     e->p[DP_SEQ_BPM] = 60.0f;
     e->p[DP_SEQ_BEATS] = 4.0f;
     e->p[DP_SEQ_LEN] = 4.0f;
+    e->p[DP_BR_PHRASE] = 12.0f;
+    e->p[DP_BR_INHALE] = 1.5f;
+    e->p[DP_BR_VARIETY] = 0.4f;
+    e->p[DP_BR_ATONCE] = 0.2f;
     for (int i = 0; i < DP_COUNT; i++) e->target[i] = e->p[i];
     init_audio(e, sampleRate);
     return e;
@@ -932,6 +960,14 @@ int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gai
         cents[i] = v->osc[i].dispCents;
     }
     return NOSC;
+}
+
+int drone_osc_per_voice(void) { return NOSC; }
+
+void drone_get_osc_breath(const DroneEngine *e, int voice, float *out)
+{
+    const Voice *v = &e->voice[voice & 1];
+    for (int i = 0; i < NOSC; i++) out[i] = v->osc[i].bst == 2 ? -1.0f : v->osc[i].bshow;
 }
 
 void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan)
@@ -1198,7 +1234,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     float rateMul = 0.25f * D_EXP2(e->sm[DP_SPEED] * 4.0f);
     float glide = e->p[DP_GLIDE];
     float tune = e->p[DP_TUNE_REF];
-    float layers = swarm * (float)(NUNI - 1);
+    float layers = swarm * (float)(e->maxLayers - 1);
 
     float gt[NOSC];
     float sumsq = 0.0f;
@@ -1278,6 +1314,67 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             sumsq += g * g;
         }
     }
+    // ---- breathing (the choir): each singer its own phrases; at most a share of them breathe at once ----
+    if (v->choir) {
+        float depth = e->sm[DP_BREATHE], phrase = e->sm[DP_BR_PHRASE], variety = e->sm[DP_BR_VARIETY];
+        float inhale = e->sm[DP_BR_INHALE];
+        int singing = 0, breathing = 0;
+        for (int i = 0; i < NOSC; i++) {
+            if (!v->osc[i].active || gt[i] < 1e-3f) continue;
+            singing++;
+            breathing += v->osc[i].bst == 1 || v->osc[i].bst == 2;
+        }
+        int limit = (int)(e->eff[DP_BR_ATONCE] * (float)singing + 0.5f);
+        if (limit < 1) limit = 1;
+        for (int i = 0; i < NOSC; i++) {
+            Osc *o = &v->osc[i];
+            if (o->blen <= 0.0f) { // a new singer: somewhere in a phrase of its own
+                o->blen = phrase * (1.0f + variety * frands(&o->rng));
+                if (o->blen < 2.0f) o->blen = 2.0f;
+                o->bt = frand(&o->rng) * o->blen;
+                o->bst = 0;
+            }
+            o->bt += dt;
+            switch (o->bst) {
+            case 0:
+                if (o->bt >= o->blen && depth > 0.0f && gt[i] >= 1e-3f) {
+                    if (breathing < limit) {
+                        o->bst = 1;
+                        o->bt = 0.0f;
+                        breathing++;
+                    }
+                } else if (o->bt >= o->blen && depth <= 0.0f) {
+                    o->bt = 0.0f; // (not breathing: the phrase goes on)
+                }
+                break;
+            case 1:
+                if (o->bt >= BR_RELEASE) {
+                    o->bst = 2;
+                    o->bt = 0.0f;
+                }
+                break;
+            case 2:
+                if (o->bt >= inhale) {
+                    o->bst = 3;
+                    o->bt = 0.0f;
+                }
+                break;
+            default:
+                if (o->bt >= BR_ATTACK) {
+                    o->bst = 0;
+                    o->bt = 0.0f;
+                    o->blen = phrase * (1.0f + variety * frands(&o->rng));
+                    if (o->blen < 2.0f) o->blen = 2.0f;
+                }
+                break;
+            }
+            float b = o->bst == 0 ? 1.0f : o->bst == 1 ? 1.0f - o->bt / BR_RELEASE : o->bst == 2 ? 0.0f : o->bt / BR_ATTACK;
+            b = smooth3(clampf(b, 0.0f, 1.0f));
+            o->bshow = b;
+            o->bmul = 1.0f - depth * (1.0f - b);
+        }
+    }
+
     float normT = 1.0f / D_SQRT(sumsq > 1.0f ? sumsq : 1.0f);
     v->norm += (normT - v->norm) * clampf(dt * 20.0f, 0.0f, 1.0f);
     v->act = sumsq > 1.0f ? 1.0f : sumsq;
@@ -1292,7 +1389,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float w2 = wander_tick(&o->w2, &o->rng, dt, 0.15f * rateMul);
         float w3 = wander_tick(&o->w3, &o->rng, dt, 0.3f * rateMul);
         float w4 = wander_tick(&o->w4, &o->rng, dt, 0.08f * rateMul);
-        float g1 = gt[i] * v->norm;
+        float g1 = gt[i] * v->norm * (v->choir ? o->bmul : 1.0f);
         // its place in the stereo field, drifting slowly; equal-power (approximated without trig)
         float pan = clampf(stereo * (PAN_U[u] + PAN_T[t] * (u == 0 ? 1.0f : 0.4f) + 0.3f * w4), -1.0f, 1.0f);
         float pw = 0.5f * (1.0f + 0.4142f * (1.0f - pan * pan));
@@ -1314,6 +1411,10 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             if (o->vibPh > TWO_PI_F) o->vibPh -= TWO_PI_F;
             cents = detCents * (0.35f * DET_U[u] * sgn + 0.9f * w2) + fl * fl * 22.0f * w1 +
                     fl * 6.0f * D_SIN(o->vibPh) * (0.6f + 0.4f * w3);
+            // a breath bends the note: it sags as the singer lets go, and comes in from below
+            float bd = e->sm[DP_BREATHE];
+            if (o->bst == 1) cents -= bd * 10.0f * (o->bt / BR_RELEASE);
+            else if (o->bst == 3) cents -= bd * 18.0f * (1.0f - o->bt / BR_ATTACK);
         } else {
             cents = detCents * DET_U[u] * sgn * (1.0f + 0.11f * (float)t) + fl * fl * 22.0f * w1;
         }
@@ -1618,11 +1719,13 @@ int drone_migrate(const float *in, int n, float *out, int mods)
         memcpy(out, in, sizeof(float) * DP_COUNT);
         return 1;
     }
-    if (n != DRONE_COUNT_V1 && n != DRONE_COUNT_V2) return 0;
+    if (n != DRONE_COUNT_V1 && n != DRONE_COUNT_V2 && n != DRONE_COUNT_V3) return 0;
     // v1: 16 globals (DP_KEY..DP_POWER), then two voices of 19 (DV_CHORD..DV_LOWS);
     // v2: 17 globals (+DP_SHIMMER), two voices of 20 (+DV_STEREO);
     // since then the LFOs 2 and 3, the sequencer and DV_FOLLOW came, each after the last of its kind
-    int ng = n == DRONE_COUNT_V1 ? 16 : 17, nv = n == DRONE_COUNT_V1 ? 19 : 20;
+    // v3: 43 globals (+ LFOs 2 and 3, the sequencer), two voices of 21 (+DV_FOLLOW); then the breathing came
+    int ng = n == DRONE_COUNT_V1 ? 16 : n == DRONE_COUNT_V2 ? 17 : 43;
+    int nv = n == DRONE_COUNT_V1 ? 19 : n == DRONE_COUNT_V2 ? 20 : 21;
     drone_preset_get(0, dv, dm);
     for (int i = 0; i < DP_COUNT; i++) out[i] = mods ? 0.0f : dv[i];
     for (int i = 0; i < ng; i++) out[i] = in[i];

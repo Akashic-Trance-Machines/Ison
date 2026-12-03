@@ -29,6 +29,9 @@ expect page 3
 shot voice_b_vowel.png
 turn SELECT 1
 wait 200
+turn K4 60
+wait 3000
+expect breathe >50
 shot voice_b_voice.png
 turn SELECT 2
 wait 200
@@ -64,6 +67,10 @@ expect lfo 2
 turn SELECT 1
 wait 200
 expect lfopage 1
+shot breathe.png
+turn SELECT 1
+wait 200
+expect lfopage 2
 shot matrix.png
 # a new route: the last row, its LFO (K2), where (K3), how much (K4)
 turn K1 20
