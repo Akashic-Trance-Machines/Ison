@@ -3,8 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/DroneSynth"
+# one binary for Apple Silicon and Intel Macs (macOS 14 and newer)
+ARCHS=(--arch arm64 --arch x86_64)
+swift build -c release "${ARCHS[@]}"
+BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/DroneSynth"
 
 APP="build/Drone Synth.app"
 rm -rf "$APP"

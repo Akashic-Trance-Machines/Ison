@@ -39,6 +39,8 @@ git clone --recursive https://github.com/Akashic-Trance-Machines/Drone-Synth
 
 This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
 
+To share the app, `./share_app.sh` packs it as `build/Drone-Synth-macOS.zip`. The app is one binary for Apple Silicon and Intel, and needs macOS 14 or newer. It comes with a short read-me in Dutch and English. The app is not signed with a Developer ID, so macOS blocks it the first time; **System Settings → Privacy & Security → Open Anyway** opens it.
+
 - Drag a knob up or to the right to turn it.
   - Hold ⇧ for fine steps.
   - Double-click to reset it.
