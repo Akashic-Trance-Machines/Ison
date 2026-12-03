@@ -9,11 +9,14 @@ A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS
   - **WIDTH**: mid/side width of the whole sound.
   - **SHIMMER**: the reverb feeds its own output back an octave up, so it rises in octaves as it rings.
 - **Master**: an 8-line FDN reverb with shimmer, volume and a limiter.
+- **Three LFOs** (sine, breath, shruti, random), each with its own routes to any knob. A matrix lists every route.
+- **Changes move**: when a chord, octave, key, sequencer step or wave changes, each oscillator in turn hands its old note to a "ghost". The ghost fades out while the oscillator fades in with the new note, each at its own moment within the GLIDE time. There is no dip to silence. A preset change moves every setting to its new place over the glide time.
+- **Chord sequencer**: up to 8 steps, each a scale degree (I–VII) of the key and scale, pushed or pulled an octave. It runs at a BPM, a number of beats per step. Each voice either follows it or holds the key's root as a pedal.
 
 | Path | What |
 | --- | --- |
 | `core/` | The shared DSP core. It is float-only and works without libm (`DRONE_NO_LIBM`). All its memory is one block (230 KB at 44.1 kHz). The factory presets are in `drone_presets.c`. |
-| `macos/` | The SwiftUI app and the AVAudioEngine host. |
+| `macos/` | The SwiftUI app and the AVAudioEngine host. Its layout borrows Serum 2's: a top bar with tabs (VOICES, MATRIX, SEQUENCER), modules with a dark display over a lighter deck of knobs, and the LFOs always at the bottom. It has a dark theme (warm greys) and a light one (desert). |
 | `fm1/` | The FM-1 firmware app, built on [fm1-base](https://github.com/charlesvestal/fm1-base). |
 | `fm1-base/` | fm1-base, as a git submodule (MPL-2.0). |
 | `tools/` | Offline render, spectrum and FM-1 smoke tests, and the icon generator. |
@@ -35,8 +38,13 @@ This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
 - Drag a knob up or to the right to turn it.
   - Hold ⇧ for fine steps.
   - Double-click to reset it.
-- To set how far the LFO moves a knob, hold ⌥ while you drag it, or switch on **ASSIGN**.
-- Space starts and stops the drone. ⌘, opens Settings.
+- To route an LFO:
+  - drag an LFO's dot (on its tab, bottom left) onto a knob;
+  - or ⌥-drag a knob, which sets the selected LFO's amount (or switch on **ASSIGN**);
+  - or right-click a knob.
+- The **MATRIX** tab lists every route with its source, amount, destination and live output.
+- The **SEQUENCER** tab holds the chord steps, the patterns (I–IV–V–vi and more), the tempo and which voices follow.
+- The sun and moon button switches theme. Space starts and stops the drone. ⌘, opens Settings.
 
 ## FM-1 firmware
 
@@ -54,7 +62,7 @@ python3 tools/build.py ../fm1               # the firmware package: fm1/build/dr
 python3 tools/fm1_install.py ../fm1/build/dronesynth.fwsc
 ```
 
-The last build used 141 of 581 KB of flash, 39 of 96 KB of `.data`/`.bss`, and 319 of 336 KB of the RAM pool.
+The last build used 150 of 581 KB of flash, 42 of 96 KB of `.data`/`.bss`, and 319 of 336 KB of the RAM pool. On the FM-1 each voice has 8 ghosts (`DRONE_GHOSTS`); on the Mac it has 16.
 
 Sounds saved by an earlier version, on the FM-1 and in the macOS app, are moved into the current parameter layout when they load. New parameters get Init's values (`drone_migrate` in the core).
 
@@ -67,7 +75,9 @@ M-VAVE's own firmware can be put back the same way, with fm1-base's web installe
 | HOME | Key, scale, preset, and the notes both swarms play. Knobs: CHORD A, CHORD B, VOWEL MIX, REVERB. |
 | EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE. |
 | ENV | Goes straight to voice B's VOWEL page. |
-| LFO | The LFO: shape, speed, depth and motion. To route the LFO, hold LFO and turn any knob: the knob turns how far the LFO moves it. |
+| LFO | LFO 1; press again for LFO 2 and LFO 3. Its knobs are shape, speed, depth and motion. To route the LFO shown, hold LFO and turn any knob: the knob turns how far that LFO moves it. SELECT opens MATRIX: K1 is the route, K2 its LFO, K3 where it goes, K4 how much (0 removes it). The last row makes a new route. |
+| SEQ | The chord sequencer. STEPS: K1 the step (or ALGORITHM), K2 its chord degree, K3 its octave, K4 the length. Press SEQ again for TIME: run, BPM, beats per step, and which voices follow. |
+| REC | Starts and stops the sequencer. |
 | FX | Chorus A, chorus B, reverb and decay. Press FX again, or turn SELECT, for SPACE: STEREO A, STEREO B, SHIMMER and WIDTH, with a map of where each oscillator sits. |
 | SEL | Key, scale, A4 tuning and just intonation. |
 | GLO | The global list: glide, motion, width, volume, voice size, breath, tuning, lows, the CPU guard's swarm layers, and the CPU load. |
@@ -105,6 +115,7 @@ Raise the vowel **RES** to make the overtones come through.
 
 ```bash
 clang -O2 -Icore/include tools/render_test.c core/dronedsp.c core/drone_presets.c -o /tmp/render_test && /tmp/render_test
+clang -O2 -Icore/include tools/transition_test.c core/dronedsp.c core/drone_presets.c -o /tmp/transition_test && /tmp/transition_test
 clang -O2 -Icore/include tools/space_test.c core/dronedsp.c core/drone_presets.c -o /tmp/space_test && /tmp/space_test
 clang -O2 -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_presets.c -o /tmp/spectrum_test && /tmp/spectrum_test
 clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include -Ifm1 -Icore/include \

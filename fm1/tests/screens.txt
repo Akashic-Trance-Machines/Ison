@@ -53,6 +53,47 @@ tap LFO
 wait 400
 expect sec 2
 shot lfo.png
+# LFO again: LFO 2, then LFO 3; SELECT: the matrix
+tap LFO
+wait 200
+expect lfo 1
+shot lfo2.png
+tap LFO
+wait 200
+expect lfo 2
+turn SELECT 1
+wait 200
+expect lfopage 1
+shot matrix.png
+# a new route: the last row, its LFO (K2), where (K3), how much (K4)
+turn K1 20
+wait 100
+turn K3 2
+wait 100
+turn K4 5
+wait 300
+shot matrix_new.png
+# the sequencer: SEQ, step 2 a degree up, then run it (REC)
+tap SEQ
+wait 300
+expect sec 7
+turn K1 1
+wait 100
+expect sstep 1
+turn K2 1
+wait 100
+shot seq_steps.png
+tap REC
+wait 2000
+expect seq_on 1
+shot seq_running.png
+tap SEQ
+wait 300
+expect seqpage 1
+shot seq_time.png
+tap REC
+wait 100
+expect seq_on 0
 tap FX
 wait 300
 shot fx.png

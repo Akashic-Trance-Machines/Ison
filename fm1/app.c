@@ -140,9 +140,24 @@ static const char *param_label(int id)
     case DV_VRES: return "RES";
     case DV_LOWS: return "LOWS";
     case DV_STEREO: return "STEREO";
+    case DV_FOLLOW: return "FOLLOW";
     default: break;
     }
+    if (id >= DP_SEQ_DEG0 && id < DP_SEQ_DEG0 + DRONE_SEQ_STEPS)
+        return "CHORD";
+    if (id >= DP_SEQ_OCT0 && id < DP_SEQ_OCT0 + DRONE_SEQ_STEPS)
+        return "OCT";
     switch (id) {
+    case DP_LFO2_SHAPE:
+    case DP_LFO3_SHAPE: return "SHAPE";
+    case DP_LFO2_SPEED:
+    case DP_LFO3_SPEED: return "SPEED";
+    case DP_LFO2_DEPTH:
+    case DP_LFO3_DEPTH: return "DEPTH";
+    case DP_SEQ_ON: return "RUN";
+    case DP_SEQ_BPM: return "BPM";
+    case DP_SEQ_BEATS: return "BEATS";
+    case DP_SEQ_LEN: return "LENGTH";
     case DP_KEY: return "KEY";
     case DP_SCALE: return "SCALE";
     case DP_LFO_SHAPE: return "SHAPE";
@@ -174,10 +189,31 @@ static void hz_text(float f, char *b)
     }
 }
 
+/* a scale degree as a Roman numeral, by its triad: IV major, vi minor, viio diminished, III+ augmented */
+static void roman(int degree, char *b)
+{
+    static const char *const R[7] = {"I", "II", "III", "IV", "V", "VI", "VII"};
+    static const char *const r[7] = {"i", "ii", "iii", "iv", "v", "vi", "vii"};
+    int d = ((degree % 7) + 7) % 7, q = drone_triad_quality(ival(pget(DP_SCALE)), d);
+    tcpy(b, q == 1 || q == 2 ? r[d] : R[d], 8);
+    if (q == 2)
+        tcat(b, "o");
+    else if (q == 3)
+        tcat(b, "+");
+}
+
 static void param_text(int id, float v, char *b)
 {
     int i = ival(v);
     b[0] = 0;
+    if (id >= DP_SEQ_DEG0 && id < DP_SEQ_DEG0 + DRONE_SEQ_STEPS) {
+        roman(i, b);
+        return;
+    }
+    if (id >= DP_SEQ_OCT0 && id < DP_SEQ_OCT0 + DRONE_SEQ_STEPS) {
+        tcpy(b, i > 0 ? "+8" : i < 0 ? "-8" : "0", 4);
+        return;
+    }
     switch (dv_of(id)) {
     case DV_CHORD: tcpy(b, CHORD_N[i % DRONE_NUM_CHORDS], 16); return;
     case DV_OCT:
@@ -188,7 +224,8 @@ static void param_text(int id, float v, char *b)
     case DV_WAVE: tcpy(b, WAVE_N[i % DRONE_NUM_WAVES], 16); return;
     case DV_LPF: hz_text(30.0f * fm_exp2f(v * 9.4f), b); return;
     case DV_LOWS: hz_text(20.0f * fm_powf(25.0f, v), b); return;
-    case DV_VOWEL_ON: tcpy(b, i ? "ON" : "OFF", 8); return;
+    case DV_VOWEL_ON:
+    case DV_FOLLOW: tcpy(b, i ? "ON" : "OFF", 8); return;
     case DV_VOWEL1:
     case DV_VOWEL2: tcpy(b, VOWEL_N[i % DRONE_NUM_VOWELS], 8); return;
     case -1: break;
@@ -197,8 +234,16 @@ static void param_text(int id, float v, char *b)
     switch (id) {
     case DP_KEY: tcpy(b, NOTE_N[i % 12], 8); return;
     case DP_SCALE: tcpy(b, SCALE_N[i % DRONE_NUM_SCALES], 16); return;
-    case DP_LFO_SHAPE: tcpy(b, LFO_N[i % DRONE_NUM_LFO_SHAPES], 16); return;
-    case DP_LFO_SPEED: {
+    case DP_LFO_SHAPE:
+    case DP_LFO2_SHAPE:
+    case DP_LFO3_SHAPE: tcpy(b, LFO_N[i % DRONE_NUM_LFO_SHAPES], 16); return;
+    case DP_SEQ_ON: tcpy(b, i ? "RUN" : "STOP", 8); return;
+    case DP_SEQ_BPM:
+    case DP_SEQ_BEATS:
+    case DP_SEQ_LEN: tint(i, b); return;
+    case DP_LFO_SPEED:
+    case DP_LFO2_SPEED:
+    case DP_LFO3_SPEED: {
         float f = 0.02f * fm_exp2f(v * 9.0f);
         if (f < 1.0f) {
             tfix(1.0f / f, 1, b);
@@ -233,10 +278,17 @@ static void param_text(int id, float v, char *b)
 }
 
 /* -------------------------------------------------------------- patches --- */
+/* A sound as it is kept: its values, and its LFO routes (the amounts that are not 0, at most NROUTES) */
+#define NROUTES 24
+typedef struct {
+    uint8_t lfo, id;
+    int16_t amt;                         /* the amount x 30000 */
+} route_t;
 typedef struct {
     char name[NAME_LEN];
     float v[DP_COUNT];
-    float m[DP_COUNT];
+    uint8_t nroutes, rsv[3];
+    route_t r[NROUTES];
 } patch_t;
 
 #define SET_MAGIC 0x44524E31u            /* "DRN1": the current sound */
@@ -256,7 +308,7 @@ typedef struct {
 
 _Static_assert(sizeof(user_t) <= 3840u, "a store object holds 3840 bytes at most");
 
-/* the same records as the first version saved them (DRONE_COUNT_V1 parameters): read once, moved on */
+/* the same records as the first version saved them (DRONE_COUNT_V1 parameters, one LFO): read once, moved on */
 typedef struct {
     char name[NAME_LEN];
     float v[DRONE_COUNT_V1];
@@ -275,6 +327,7 @@ typedef struct {
     patch_v1_t slot[NUSER];
 } user_v1_t;
 static uint32_t store_raw[3840u / 4u];   /* an object as it was saved, before it is checked */
+static float tmp_v[DP_COUNT], tmp_m[DRONE_NUM_LFOS * DP_COUNT];
 
 static settings_t set;
 static user_t user;
@@ -297,39 +350,84 @@ static void preset_name(int i, char *b)
     }
 }
 
-static void patch_apply(const patch_t *p)
+/* the dense amounts (DRONE_NUM_LFOS x DP_COUNT) of a patch's routes, and back */
+static void routes_expand(const patch_t *p, float *m)
 {
     int i;
+    for (i = 0; i < DRONE_NUM_LFOS * DP_COUNT; i++)
+        m[i] = 0.0f;
+    for (i = 0; i < p->nroutes && i < NROUTES; i++)
+        if (p->r[i].lfo < DRONE_NUM_LFOS && p->r[i].id < DP_COUNT)
+            m[p->r[i].lfo * DP_COUNT + p->r[i].id] = (float)p->r[i].amt / 30000.0f;
+}
+
+static void routes_pack(patch_t *p, const float *m)
+{
+    int l, i;
+    p->nroutes = 0;
+    for (l = 0; l < DRONE_NUM_LFOS; l++)
+        for (i = 0; i < DP_COUNT; i++) {
+            float a = m[l * DP_COUNT + i];
+            if (a != 0.0f && p->nroutes < NROUTES) {
+                route_t *r = &p->r[p->nroutes++];
+                r->lfo = (uint8_t)l;
+                r->id = (uint8_t)i;
+                r->amt = (int16_t)(a * 30000.0f);
+            }
+        }
+}
+
+/* a sound into the engine: at once, or moved there over the glide time (a preset chosen while it plays) */
+static void patch_apply(const patch_t *p, int morph)
+{
+    int i, l;
     float power = pget(DP_POWER);
-    for (i = 0; i < DP_COUNT; i++) {
-        drone_set_param(eng, i, p->v[i]);
-        drone_set_mod(eng, i, p->m[i]);
+    routes_expand(p, tmp_m);
+    if (morph) {
+        for (i = 0; i < DP_COUNT; i++)
+            tmp_v[i] = p->v[i];
+        tmp_v[DP_POWER] = power;
+        drone_morph(eng, tmp_v, tmp_m, pget(DP_GLIDE));
+    } else {
+        for (i = 0; i < DP_COUNT; i++) {
+            drone_set_param(eng, i, p->v[i]);
+            for (l = 0; l < DRONE_NUM_LFOS; l++)
+                drone_set_lfo_mod(eng, l, i, tmp_m[l * DP_COUNT + i]);
+        }
+        drone_set_param(eng, DP_POWER, power);   /* a preset never switches the drone on or off */
     }
-    drone_set_param(eng, DP_POWER, power);   /* a preset never switches the drone on or off */
     tcpy(cur_name, p->name, NAME_LEN);
 }
 
 static void patch_take(patch_t *p)
 {
-    int i;
+    int i, l;
     for (i = 0; i < DP_COUNT; i++) {
         p->v[i] = drone_get_param(eng, i);
-        p->m[i] = drone_get_mod(eng, i);
+        for (l = 0; l < DRONE_NUM_LFOS; l++)
+            tmp_m[l * DP_COUNT + i] = drone_get_lfo_mod(eng, l, i);
     }
+    routes_pack(p, tmp_m);
     tcpy(p->name, cur_name, NAME_LEN);
 }
 
-static void preset_load(int i)
+static void factory_patch(int i, patch_t *p)
 {
-    patch_t p;
+    drone_preset_get(i, p->v, tmp_m);
+    routes_pack(p, tmp_m);
+    preset_name(i, p->name);
+}
+
+static patch_t load_tmp;
+static void preset_load(int i, int morph)
+{
     if (!preset_exists(i))
         return;
     if (i < nfactory()) {
-        drone_preset_get(i, p.v, p.m);
-        preset_name(i, p.name);
-        patch_apply(&p);
+        factory_patch(i, &load_tmp);
+        patch_apply(&load_tmp, morph);
     } else {
-        patch_apply(&user.slot[i - nfactory()]);
+        patch_apply(&user.slot[i - nfactory()], morph);
     }
     cur_preset = i;
     dirty = 0;
@@ -359,9 +457,13 @@ static void bytes_copy(void *d, const void *s, uint32_t n)
 
 static void patch_from_v1(patch_t *d, const patch_v1_t *s)
 {
+    int i;
     tcpy(d->name, s->name, NAME_LEN);
     drone_migrate(s->v, DRONE_COUNT_V1, d->v, 0);
-    drone_migrate(s->m, DRONE_COUNT_V1, d->m, 1);
+    for (i = 0; i < DRONE_NUM_LFOS * DP_COUNT; i++)
+        tmp_m[i] = 0.0f;
+    drone_migrate(s->m, DRONE_COUNT_V1, tmp_m, 1);   /* its one LFO becomes LFO 1 */
+    routes_pack(d, tmp_m);
 }
 
 static void settings_load(void)
@@ -395,14 +497,14 @@ static void settings_load(void)
         bytes_copy(&set, store_raw, sizeof set);
     }
     if (n == (int)sizeof set && set.magic == SET_MAGIC && set.count == DP_COUNT) {
-        patch_apply(&set.p);
+        patch_apply(&set.p, 0);
         drone_set_param(eng, DP_POWER, set.p.v[DP_POWER]);
         cur_preset = set.preset < npresets() ? set.preset : 0;
         if (set.max_layers >= 1 && set.max_layers <= DRONE_MAX_LAYERS)
             max_layers = set.max_layers;
         dirty = 0;
     } else {
-        preset_load(1);                  /* Monks in a Cave */
+        preset_load(1, 0);               /* Monks in a Cave */
         drone_set_param(eng, DP_POWER, 1.0f);
     }
     unsaved = 0;
@@ -468,16 +570,20 @@ void app_init(void)
 #define K_TEXT RGB(228, 228, 234)
 #define K_A RGB(250, 168, 76)            /* voice A: amber */
 #define K_B RGB(97, 214, 219)            /* voice B: teal */
-#define K_LFO RGB(204, 133, 255)         /* the LFO: violet */
+#define K_LFO RGB(204, 133, 255)         /* LFO 1: violet */
+#define K_LFO2 RGB(242, 124, 156)        /* LFO 2: rose */
+#define K_LFO3 RGB(168, 214, 104)        /* LFO 3: green */
+#define K_SEQ RGB(236, 198, 96)          /* the sequencer: gold */
 #define K_FX RGB(255, 122, 92)
 #define K_SCALE RGB(118, 222, 136)
 #define K_HOME RGB(238, 238, 242)
 #define K_GREEN RGB(90, 220, 110)
 #define K_YELLOW RGB(240, 210, 70)
 #define K_RED RGB(240, 70, 60)
+static const uint16_t LFO_COL[DRONE_NUM_LFOS] = {K_LFO, K_LFO2, K_LFO3};
 
 /* -------------------------------------------------------------- sections --- */
-enum { SEC_HOME, SEC_VOICE, SEC_LFO, SEC_FX, SEC_SCALE, SEC_GLOBAL, SEC_SAVE, NSEC };
+enum { SEC_HOME, SEC_VOICE, SEC_LFO, SEC_FX, SEC_SCALE, SEC_GLOBAL, SEC_SAVE, SEC_SEQ, NSEC };
 #define CUR(x) (1000 + (x))              /* a knob spec: the current voice's parameter x */
 typedef struct {
     const char *name;
@@ -492,10 +598,26 @@ static const page_t PG_VOICE[5] = {
     {"VOWEL", {CUR(DV_VOWEL1), CUR(DV_VMIX), CUR(DV_VRES), CUR(DV_VOWEL2)}},
     {"VOICE", {CUR(DV_VOWEL_ON), CUR(DV_LOWS), DP_VOICE_SIZE, DP_BREATH}},
 };
-static const page_t PG_LFO = {"LFO", {DP_LFO_SHAPE, DP_LFO_SPEED, DP_LFO_DEPTH, DP_SPEED}};
 static const page_t PG_FX[2] = {{"FX", {VA(DV_CHORUS), VB(DV_CHORUS), DP_REVERB, DP_REV_DECAY}},
                                 {"SPACE", {VA(DV_STEREO), VB(DV_STEREO), DP_SHIMMER, DP_WIDTH}}};
 static const page_t PG_SCALE = {"SCALE", {DP_KEY, DP_SCALE, DP_TUNE_REF, DP_JUST}};
+/* SEQ: the step being edited, which voices follow, and the edited step's degree and octave */
+#define SPEC_STEP (-10)
+#define SPEC_FOLLOW (-11)
+#define SPEC_DEG 2000
+#define SPEC_OCT 2001
+static const page_t PG_SEQ[2] = {{"STEPS", {SPEC_STEP, SPEC_DEG, SPEC_OCT, DP_SEQ_LEN}},
+                                 {"TIME", {DP_SEQ_ON, DP_SEQ_BPM, DP_SEQ_BEATS, SPEC_FOLLOW}}};
+/* the parameters an LFO may move, in the order MATRIX offers them */
+static const int16_t DEST[] = {DP_VOICE_SIZE, DP_REVERB, DP_SHIMMER, DP_REV_DECAY, DP_WIDTH, DP_SPEED, DP_BREATH,
+                               DP_LFO_SPEED, DP_LFO_DEPTH, DP_LFO2_SPEED, DP_LFO2_DEPTH, DP_LFO3_SPEED, DP_LFO3_DEPTH,
+                               DP_SEQ_BPM,
+                               VA(DV_POS), VA(DV_SWARM), VA(DV_DETUNE), VA(DV_FLUTTER), VA(DV_SPREAD), VA(DV_STEREO),
+                               VA(DV_LPF), VA(DV_RES), VA(DV_DRIVE), VA(DV_VOL), VA(DV_CHORUS),
+                               VB(DV_POS), VB(DV_SWARM), VB(DV_DETUNE), VB(DV_FLUTTER), VB(DV_SPREAD), VB(DV_STEREO),
+                               VB(DV_LPF), VB(DV_RES), VB(DV_DRIVE), VB(DV_VOL), VB(DV_CHORUS), VB(DV_VMIX),
+                               VB(DV_VRES), VB(DV_LOWS)};
+#define NDEST ((int)(sizeof DEST / sizeof DEST[0]))
 
 /* the GLOBAL list: parameters, then the CPU guard's ceiling (-1) and the load (-2, shown only) */
 static const int16_t GLOBAL_ROWS[] = {DP_GLIDE, DP_SPEED, DP_WIDTH, DP_VOLUME, DP_VOICE_SIZE, DP_BREATH,
@@ -504,6 +626,9 @@ static const int16_t GLOBAL_ROWS[] = {DP_GLIDE, DP_SPEED, DP_WIDTH, DP_VOLUME, D
 
 static struct {
     int sec, part, vpage[2], fxpage;
+    int lfo, lfopage;                    /* LFO: the LFO shown, MATRIX (1) or not */
+    int mrow, mlfo, mdest;               /* MATRIX: the row; a new route's LFO and destination */
+    int seqpage, sstep;                  /* SEQ: STEPS or TIME, the step being edited */
     int glob;                            /* GLOBAL: the row */
     int save_slot, save_cur;             /* SAVE: the slot, the cursor in the name */
     char save_name[NAME_LEN];
@@ -530,7 +655,7 @@ static const page_t *cur_page(void)
 {
     switch (ui.sec) {
     case SEC_VOICE: return &PG_VOICE[ui.vpage[ui.part]];
-    case SEC_LFO: return &PG_LFO;
+    case SEC_SEQ: return &PG_SEQ[ui.seqpage];
     case SEC_FX: return &PG_FX[ui.fxpage];
     case SEC_SCALE: return &PG_SCALE;
     default: return &PG_HOME;
@@ -544,18 +669,27 @@ static int knob_id(int i)                /* the parameter knob i turns on this p
     int k;
     if (ui.sec == SEC_GLOBAL || ui.sec == SEC_SAVE)
         return -1;
+    if (ui.sec == SEC_LFO)                /* the LFO shown: shape, speed, depth; and MOTION. MATRIX: its own knobs */
+        return ui.lfopage ? -1 : i < 3 ? drone_lfo_param(ui.lfo, i) : DP_SPEED;
     k = cur_page()->k[i];
+    if (k == SPEC_DEG)
+        return DP_SEQ_DEG0 + ui.sstep;
+    if (k == SPEC_OCT)
+        return DP_SEQ_OCT0 + ui.sstep;
     if (k >= 1000)
         return DP_VOICE_BASE + ui.part * DV_COUNT + (k - 1000);
-    return k;
+    return k;                             /* (SPEC_STEP, SPEC_FOLLOW: below 0, drawn and turned apart) */
 }
+
+static int knob_spec(int i) { return ui.sec == SEC_SEQ ? PG_SEQ[ui.seqpage].k[i] : 0; }
 
 static uint16_t sec_colour(void)
 {
     switch (ui.sec) {
     case SEC_VOICE: return ui.part ? K_B : K_A;
-    case SEC_LFO: return K_LFO;
+    case SEC_LFO: return LFO_COL[ui.lfo];
     case SEC_FX: return K_FX;
+    case SEC_SEQ: return K_SEQ;
     case SEC_SCALE: return K_SCALE;
     case SEC_SAVE: return K_YELLOW;
     case SEC_GLOBAL: return K_GRAY;
@@ -570,8 +704,12 @@ static uint16_t param_colour(int id)
         return K_A;
     if (v == 1)
         return K_B;
-    if (id == DP_LFO_SHAPE || id == DP_LFO_SPEED || id == DP_LFO_DEPTH)
-        return K_LFO;
+    for (int l = 0; l < DRONE_NUM_LFOS; l++)
+        for (int w = 0; w < 3; w++)
+            if (drone_lfo_param(l, w) == id)
+                return LFO_COL[l];
+    if (id >= DP_SEQ_ON && id < DP_VOICE_BASE)
+        return K_SEQ;
     return ui.sec == SEC_HOME ? K_HOME : sec_colour();
 }
 
@@ -658,11 +796,11 @@ static void param_turn(int id, int det, float a)
 
 static void mod_turn(int id, float a)
 {
-    float m = drone_get_mod(eng, id) + a * 0.02f;
+    float m = drone_get_lfo_mod(eng, ui.lfo, id) + a * 0.02f;
     m = m < -1.0f ? -1.0f : m > 1.0f ? 1.0f : m;
     if (m > -0.015f && m < 0.015f)
         m = 0.0f;
-    drone_set_mod(eng, id, m);
+    drone_set_lfo_mod(eng, ui.lfo, id, m);
     edited();
 }
 
@@ -754,15 +892,106 @@ static void global_turn(int det, float a)
     }
 }
 
+/* MATRIX: every route (an LFO and a parameter with an amount), LFO by LFO */
+#define NMR 32
+static int mr_lfo[NMR], mr_id[NMR], mr_n;
+static void matrix_scan(void)
+{
+    int l, i;
+    mr_n = 0;
+    for (l = 0; l < DRONE_NUM_LFOS; l++)
+        for (i = 0; i < DP_COUNT; i++)
+            if (drone_get_lfo_mod(eng, l, i) != 0.0f && mr_n < NMR) {
+                mr_lfo[mr_n] = l;
+                mr_id[mr_n++] = i;
+            }
+}
+
+static void matrix_find(int l, int id)   /* the cursor onto a route */
+{
+    int i;
+    matrix_scan();
+    for (i = 0; i < mr_n; i++)
+        if (mr_lfo[i] == l && mr_id[i] == id)
+            ui.mrow = i;
+    if (ui.mrow > mr_n)
+        ui.mrow = mr_n;
+}
+
+static int dest_index(int id)
+{
+    int i;
+    for (i = 0; i < NDEST; i++)
+        if (DEST[i] == id)
+            return i;
+    return 0;
+}
+
+/* K1 the row, K2 its LFO, K3 its destination, K4 its amount (0 removes it); the last row makes a new one */
+static void matrix_turn(int k, int det, float a)
+{
+    matrix_scan();
+    if (k == 0) {
+        ui.mrow = clamp(ui.mrow + det, 0, mr_n);
+    } else if (ui.mrow < mr_n) {
+        int l = mr_lfo[ui.mrow], id = mr_id[ui.mrow], nl = l, nid = id, guard;
+        float amt = drone_get_lfo_mod(eng, l, id);
+        if (k == 1) {
+            nl = ((l + det) % DRONE_NUM_LFOS + DRONE_NUM_LFOS) % DRONE_NUM_LFOS;
+        } else if (k == 2) {
+            int di = dest_index(id);
+            for (guard = 0; guard < NDEST; guard++) {   /* the next destination this LFO does not move yet */
+                di = ((di + (det > 0 ? 1 : -1)) % NDEST + NDEST) % NDEST;
+                if (drone_get_lfo_mod(eng, l, DEST[di]) == 0.0f)
+                    break;
+            }
+            nid = DEST[di];
+        } else {
+            amt += a * 0.02f;
+            amt = amt < -1.0f ? -1.0f : amt > 1.0f ? 1.0f : amt;
+            if (amt > -0.015f && amt < 0.015f)
+                amt = 0.0f;
+        }
+        if ((nl != l || nid != id) && drone_get_lfo_mod(eng, nl, nid) == 0.0f) {
+            drone_set_lfo_mod(eng, l, id, 0.0f);
+            drone_set_lfo_mod(eng, nl, nid, amt);
+        } else if (k == 3) {
+            drone_set_lfo_mod(eng, l, id, amt);
+        }
+        matrix_find(nl, nid);
+    } else {                              /* + NEW */
+        if (k == 1)
+            ui.mlfo = ((ui.mlfo + det) % DRONE_NUM_LFOS + DRONE_NUM_LFOS) % DRONE_NUM_LFOS;
+        else if (k == 2)
+            ui.mdest = ((ui.mdest + det) % NDEST + NDEST) % NDEST;
+        else if (drone_get_lfo_mod(eng, ui.mlfo, DEST[ui.mdest]) == 0.0f) {
+            drone_set_lfo_mod(eng, ui.mlfo, DEST[ui.mdest], det > 0 ? 0.1f : -0.1f);
+            matrix_find(ui.mlfo, DEST[ui.mdest]);
+        }
+    }
+    edited();
+}
+
+/* SEQ TIME, K4: which voices follow the chords (none, A, B, both) */
+static void follow_turn(int det)
+{
+    int f = (pget(VA(DV_FOLLOW)) > 0.5f ? 1 : 0) | (pget(VB(DV_FOLLOW)) > 0.5f ? 2 : 0);
+    static const char *const W[4] = {"NONE", "A", "B", "A + B"};
+    f = ((f + det) % 4 + 4) % 4;
+    drone_set_param(eng, VA(DV_FOLLOW), (float)(f & 1));
+    drone_set_param(eng, VB(DV_FOLLOW), (float)(f >> 1));
+    edited();
+    flash(W[f]);
+}
+
 /* the chord's notes and the scale, as pitch-class bits */
 static uint32_t chord_pcs(int voice)
 {
     int st[8], n, i, key = ival(drone_get_effective(eng, DP_KEY));
     uint32_t b = 0;
-    n = drone_chord_semitones(ival(drone_get_effective(eng, DP_SCALE)),
-                              ival(drone_get_effective(eng, DP_VOICE_BASE + voice * DV_COUNT + DV_CHORD)), st);
+    n = drone_voice_semitones(eng, voice, st);
     for (i = 0; i < n; i++)
-        b |= 1u << ((key + st[i]) % 12);
+        b |= 1u << (((key + st[i]) % 12 + 12) % 12);
     return b;
 }
 
@@ -781,7 +1010,7 @@ static uint32_t scale_pcs(void)
 
 static void leds(void)
 {
-    static const int SEC_BTN[NSEC] = {B_HOME, B_EDIT, B_LFO, B_FX, B_SEL, B_GLO, B_SAVE};
+    static const int SEC_BTN[NSEC] = {B_HOME, B_EDIT, B_LFO, B_FX, B_SEL, B_GLO, B_SAVE, B_SEQ};
     uint32_t lit = 1u << SEC_BTN[ui.sec], dim, keys = 0, dkeys = 0, chord, scale, k;
     if (pget(DP_POWER) > 0.5f)
         lit |= (1u << B_PLAY) | LED_PLAY_GREEN;
@@ -789,10 +1018,13 @@ static void leds(void)
         lit |= 1u << B_ARP;
     if (dirty)
         lit |= 1u << B_SAVE;
+    if (pget(DP_SEQ_ON) > 0.5f)
+        lit |= 1u << B_REC;
     if (ui.sec == SEC_VOICE && ui.part == 1 && ui.vpage[1] >= 3)
         lit |= 1u << B_ENV;
     dim = (1u << B_HOME) | (1u << B_EDIT) | (1u << B_ENV) | (1u << B_LFO) | (1u << B_FX) | (1u << B_SEL) |
-          (1u << B_GLO) | (1u << B_SAVE) | (1u << B_PLAY) | (1u << B_ARP) | (1u << B_OCTDN) | (1u << B_OCTUP);
+          (1u << B_GLO) | (1u << B_SAVE) | (1u << B_PLAY) | (1u << B_ARP) | (1u << B_OCTDN) | (1u << B_OCTUP) |
+          (1u << B_SEQ) | (1u << B_REC);
     chord = chord_pcs(0) | chord_pcs(1);
     scale = scale_pcs();
     for (k = 0; k < NKEYS; k++) {
@@ -826,8 +1058,12 @@ static void input(void)
         ui.deck = ui.top = 1;
     }
     if (released >> B_LFO & 1u) {
-        if (!ui.lfo_used)
+        if (!ui.lfo_used) {               /* LFO again: the next LFO; from MATRIX, back to the LFO */
+            if (ui.sec == SEC_LFO && !ui.lfopage)
+                ui.lfo = (ui.lfo + 1) % DRONE_NUM_LFOS;
+            ui.lfopage = 0;
             go(SEC_LFO);
+        }
         ui.lfo_down = 0;
         ui.deck = ui.top = 1;
     }
@@ -850,6 +1086,17 @@ static void input(void)
     }
     if (pressed >> B_SEL & 1u)
         go(SEC_SCALE);
+    if (pressed >> B_SEQ & 1u) {
+        if (ui.sec == SEC_SEQ)            /* SEQ again: the other page */
+            ui.seqpage ^= 1;
+        go(SEC_SEQ);
+    }
+    if (pressed >> B_REC & 1u) {          /* REC: the sequencer runs or stops */
+        int on = pget(DP_SEQ_ON) < 0.5f;
+        drone_set_param(eng, DP_SEQ_ON, on ? 1.0f : 0.0f);
+        edited();
+        app_say("SEQUENCER", on ? "RUN" : "STOP");
+    }
     if (pressed >> B_GLO & 1u)
         go(SEC_GLOBAL);
     if (pressed >> B_SAVE & 1u) {
@@ -901,6 +1148,12 @@ static void input(void)
             } else if (ui.sec == SEC_FX) {
                 ui.fxpage = ((ui.fxpage + (int)e) % 2 + 2) % 2;
                 redraw_all();
+            } else if (ui.sec == SEC_LFO) {
+                ui.lfopage = ((ui.lfopage + (int)e) % 2 + 2) % 2;
+                redraw_all();
+            } else if (ui.sec == SEC_SEQ) {
+                ui.seqpage = ((ui.seqpage + (int)e) % 2 + 2) % 2;
+                redraw_all();
             } else if (ui.sec == SEC_SAVE) {
                 save_turn(0, (int)e);
             }
@@ -908,7 +1161,14 @@ static void input(void)
             if (ui.sec == SEC_VOICE)
                 param_turn(DP_VOICE_BASE + ui.part * DV_COUNT + DV_WAVE, (int)e, a);
             else if (ui.sec == SEC_LFO)
-                param_turn(DP_LFO_SHAPE, (int)e, a);
+                param_turn(drone_lfo_param(ui.lfo, 0), (int)e, a);
+            else if (ui.sec == SEC_SEQ) {     /* the step being edited */
+                char t[8];
+                ui.sstep = clamp(ui.sstep + (int)e, 0, DRONE_SEQ_STEPS - 1);
+                roman(ival(pget(DP_SEQ_DEG0 + ui.sstep)), t);
+                flash(t);
+                ui.deck = 1;
+            }
             else if (ui.sec == SEC_SCALE)
                 param_turn(DP_SCALE, (int)e, a);
             else if (ui.sec == SEC_HOME)
@@ -919,6 +1179,16 @@ static void input(void)
                 save_turn(i, (int)e);
             else if (ui.sec == SEC_GLOBAL)
                 global_turn((int)e, a);
+            else if (ui.sec == SEC_LFO && ui.lfopage)
+                matrix_turn(i, (int)e, a);
+            else if (knob_spec(i) == SPEC_STEP) {
+                char t[8];
+                ui.sstep = clamp(ui.sstep + (int)e, 0, DRONE_SEQ_STEPS - 1);
+                roman(ival(pget(DP_SEQ_DEG0 + ui.sstep)), t);
+                flash(t);
+                ui.deck = 1;
+            } else if (knob_spec(i) == SPEC_FOLLOW)
+                follow_turn((int)e);
             else if (id >= 0 && ui.lfo_down) {
                 ui.lfo_used = 1;
                 mod_turn(id, a);
@@ -1012,13 +1282,16 @@ static void draw_top(void)
         x = cv_text(8, 6, &FONT_B, ui.msg[0], K_TEXT);
         cv_text(x + 8, 6, &FONT_B, ui.msg[1], c);
     } else {
-        static const char *const TITLE[NSEC] = {"HOME", "VOICE", "LFO", "FX", "SCALE", "GLOBAL", "SAVE"};
+        static const char *const TITLE[NSEC] = {"HOME", "VOICE", "LFO", "FX", "SCALE", "GLOBAL", "SAVE", "SEQUENCER"};
         tcpy(t, TITLE[ui.sec], sizeof t);
         if (ui.sec == SEC_VOICE)
             tcat(t, ui.part ? " B" : " A");
+        if (ui.sec == SEC_LFO)
+            tcpy(t, ui.lfopage ? "MATRIX" : ui.lfo == 0 ? "LFO 1" : ui.lfo == 1 ? "LFO 2" : "LFO 3", sizeof t);
         x = cv_text(8, 6, &FONT_B, t, c);
         if (ui.lfo_down && ui.sec != SEC_LFO)
-            cv_text(x + 8, 9, &FONT_XS, "LFO AMOUNT", K_LFO);
+            cv_text(x + 8, 9, &FONT_XS, ui.lfo == 0 ? "LFO 1 AMOUNT" : ui.lfo == 1 ? "LFO 2 AMOUNT" : "LFO 3 AMOUNT",
+                    LFO_COL[ui.lfo]);
         else if (dirty)
             cv_text(x + 8, 9, &FONT_XS, "EDITED", K_DIM);
         if (pget(DP_POWER) < 0.5f)
@@ -1039,7 +1312,11 @@ static void draw_top(void)
         static const char *const NAMES[5] = {"PITCH", "OSC", "FILTER", "VOWEL", "VOICE"};
         pills(NAMES, voice_pages(ui.part), ui.vpage[ui.part], c);
     } else if (ui.sec == SEC_LFO) {
-        pills(LFO_N, DRONE_NUM_LFO_SHAPES, ival(pget(DP_LFO_SHAPE)), c);
+        static const char *const NAMES[4] = {"LFO 1", "LFO 2", "LFO 3", "MATRIX"};
+        pills(NAMES, 4, ui.lfopage ? 3 : ui.lfo, c);
+    } else if (ui.sec == SEC_SEQ) {
+        static const char *const NAMES[2] = {"STEPS", "TIME"};
+        pills(NAMES, 2, ui.seqpage, c);
     } else if (ui.sec == SEC_HOME) {
         text_c(120, 33, &FONT_XS, cur_name, K_GRAY);
     } else if (ui.sec == SEC_FX) {
@@ -1263,43 +1540,46 @@ static void pic_vowel(void)
 }
 
 /* the LFO: one cycle of its shape at its depth, a dot where it is; RANDOM draws the cycle as it goes */
-static float lfo_trace[96];
-static int lfo_last = -1;
-static float lfo_lastv;
+static float lfo_trace[DRONE_NUM_LFOS][96];
+static int lfo_last[DRONE_NUM_LFOS] = {-1, -1, -1};
+static float lfo_lastv[DRONE_NUM_LFOS];
 
 static void lfo_record(void)
 {
-    float ph = drone_get_lfo_phase(eng), v = drone_get_lfo(eng);
-    int b = (int)(ph * 96.0f), s, steps;
-    if (b > 95)
-        b = 95;
-    if (lfo_last >= 0 && b != lfo_last) {
-        steps = b - lfo_last;
-        if (steps < 0)
-            steps += 96;
-        if (steps < 48)
-            for (s = 1; s <= steps; s++)
-                lfo_trace[(lfo_last + s) % 96] = lfo_lastv + (v - lfo_lastv) * (float)s / (float)steps;
+    int l;
+    for (l = 0; l < DRONE_NUM_LFOS; l++) {
+        float ph = drone_get_lfo_phase_n(eng, l), v = drone_get_lfo_n(eng, l);
+        int b = (int)(ph * 96.0f), s, steps;
+        if (b > 95)
+            b = 95;
+        if (lfo_last[l] >= 0 && b != lfo_last[l]) {
+            steps = b - lfo_last[l];
+            if (steps < 0)
+                steps += 96;
+            if (steps < 48)
+                for (s = 1; s <= steps; s++)
+                    lfo_trace[l][(lfo_last[l] + s) % 96] = lfo_lastv[l] + (v - lfo_lastv[l]) * (float)s / (float)steps;
+        }
+        lfo_trace[l][b] = v;
+        lfo_last[l] = b;
+        lfo_lastv[l] = v;
     }
-    lfo_trace[b] = v;
-    lfo_last = b;
-    lfo_lastv = v;
 }
 
 static void pic_lfo(void)
 {
-    int shape = ival(pget(DP_LFO_SHAPE)), i, n = 0;
-    float depth = pget(DP_LFO_DEPTH), ph = drone_get_lfo_phase(eng), v = drone_get_lfo(eng);
+    int L = ui.lfo, shape = ival(pget(drone_lfo_param(L, 0))), i, n = 0;
+    float depth = pget(drone_lfo_param(L, 2)), ph = drone_get_lfo_phase_n(eng, L), v = drone_get_lfo_n(eng, L);
     float d = depth > 0.04f ? depth : 0.04f;
     int32_t px = 0, py = 0, x, y;
     char t[24];
     cv_rect(8, 50, 224, 1, K_LINE);
     for (i = 0; i < 96; i++) {
-        float s = shape == 3 ? lfo_trace[i] : drone_lfo_shape(shape, (float)i / 95.0f);
+        float s = shape == 3 ? lfo_trace[L][i] : drone_lfo_shape(shape, (float)i / 95.0f);
         x = 10 + i * 220 / 95;
         y = 50 - (int32_t)(s * d * 38.0f);
         if (i && !(shape == 3 && (float)i / 95.0f > ph && (float)i / 95.0f < ph + 0.06f))
-            cv_line(px, py, x, y, K_LFO);
+            cv_line(px, py, x, y, LFO_COL[L]);
         px = x;
         py = y;
     }
@@ -1308,12 +1588,100 @@ static void pic_lfo(void)
     y = 50 - (int32_t)(v * d * 38.0f);
     disc(x, y, 3, K_TEXT);
     for (i = 0; i < DP_COUNT; i++)       /* how many knobs the LFO moves */
-        if (drone_get_mod(eng, i) != 0.0f)
+        if (drone_get_lfo_mod(eng, L, i) != 0.0f)
             n++;
     tint(n, t);
     tcat(t, n == 1 ? " KNOB" : " KNOBS");
     cv_text(10, 6, &FONT_XS, t, K_GRAY);
     cv_text(10, DISP_H - 18, &FONT_XS, "HOLD LFO + TURN A KNOB", K_DIM);
+}
+
+/* a parameter's short name for MATRIX: the voice first where it has one */
+static void dest_name(int id, char *b)
+{
+    b[0] = 0;
+    if (voice_of(id) >= 0)
+        tcat(b, voice_of(id) ? "B " : "A ");
+    tcat(b, id == DP_SPEED ? "MOTION" : param_label(id));
+    if (id == VB(DV_VMIX))
+        tcpy(b, "B VOWEL MIX", 16);
+    else if (id == VB(DV_VRES))
+        tcpy(b, "B VOWEL RES", 16);
+    else if (id >= DP_LFO_SPEED && id <= DP_LFO_DEPTH)
+        tcpy(b, id == DP_LFO_SPEED ? "LFO1 SPEED" : "LFO1 DEPTH", 16);
+    else if (id >= DP_LFO2_SHAPE && id <= DP_LFO3_DEPTH) {
+        tcpy(b, id <= DP_LFO2_DEPTH ? "LFO2 " : "LFO3 ", 16);
+        tcat(b, param_label(id));
+    }
+}
+
+static void pic_matrix(void)
+{
+    int first, i;
+    char t[24];
+    matrix_scan();
+    if (ui.mrow > mr_n)
+        ui.mrow = mr_n;
+    first = ui.mrow - 2;
+    if (first > mr_n + 1 - 5)
+        first = mr_n + 1 - 5;
+    if (first < 0)
+        first = 0;
+    for (i = 0; i < 5 && first + i <= mr_n; i++) {
+        int row = first + i, on = row == ui.mrow;
+        int32_t y = 4 + i * 19;
+        cv_rect(8, y, 224, 17, on ? RGB(44, 44, 54) : K_PANEL);
+        if (row < mr_n) {
+            int l = mr_lfo[row], id = mr_id[row];
+            float a = drone_get_lfo_mod(eng, l, id);
+            int32_t w = (int32_t)(fm_fabsf(a) * 30.0f);
+            cv_rect(12, y + 4, 9, 9, LFO_COL[l]);
+            dest_name(id, t);
+            cv_text(26, y + 1, &FONT_XS, t, on ? K_TEXT : K_GRAY);
+            cv_rect(140, y + 8, 61, 1, K_LINE);
+            cv_rect(170, y + 4, 1, 9, K_DIM);
+            cv_rect(a >= 0.0f ? 171 : 170 - w, y + 6, w, 5, LFO_COL[l]);
+            tint(ival(a * 100.0f), t);
+            cv_text(226 - text_w(&FONT_XS, t), y + 1, &FONT_XS, t, on ? K_TEXT : K_DIM);
+        } else {
+            tcpy(t, "+ NEW  ", sizeof t);
+            cv_rect(12, y + 4, 9, 9, LFO_COL[ui.mlfo]);
+            cv_text(26, y + 1, &FONT_XS, t, on ? K_TEXT : K_DIM);
+            dest_name(DEST[ui.mdest], t);
+            cv_text(70, y + 1, &FONT_XS, t, on ? LFO_COL[ui.mlfo] : K_DIM);
+        }
+    }
+    if (!mr_n)
+        text_c(120, DISP_H - 18, &FONT_XS, "K2 LFO  K3 WHERE  K4 HOW MUCH", K_DIM);
+}
+
+/* SEQ: the steps, each its chord as a numeral; the one playing lit, the one edited framed */
+static void pic_seq(void)
+{
+    int len = ival(pget(DP_SEQ_LEN)), now = drone_get_seq_step(eng), i;
+    char t[24];
+    for (i = 0; i < DRONE_SEQ_STEPS; i++) {
+        int32_t x = 6 + i * 29, in = i < len, oct = ival(pget(DP_SEQ_OCT0 + i));
+        uint16_t c = !in ? K_LINE : i == now ? K_SEQ : K_GRAY;
+        cv_rect(x, 20, 27, 52, i == now ? RGB(52, 46, 30) : K_PANEL);
+        if (i == ui.sstep) {
+            cv_rect(x, 20, 27, 1, K_TEXT);
+            cv_rect(x, 71, 27, 1, K_TEXT);
+            cv_rect(x, 20, 1, 52, K_TEXT);
+            cv_rect(x + 26, 20, 1, 52, K_TEXT);
+        }
+        roman(ival(pget(DP_SEQ_DEG0 + i)), t);
+        text_c(x + 14, 30, &FONT_B, t, c);
+        if (oct)
+            text_c(x + 14, 52, &FONT_XS, oct > 0 ? "+8" : "-8", in ? K_GRAY : K_LINE);
+        if (i == now)
+            cv_rect(x + 2, 74, (int32_t)(drone_get_seq_progress(eng) * 23.0f), 2, K_SEQ);
+    }
+    tcpy(t, pget(DP_SEQ_ON) > 0.5f ? "RUN  " : "STOP  ", sizeof t);
+    tint(ival(pget(DP_SEQ_BPM)), t + tlen(t));
+    tcat(t, " BPM");
+    cv_text(8, 3, &FONT_XS, t, pget(DP_SEQ_ON) > 0.5f ? K_SEQ : K_DIM);
+    cv_text(8, DISP_H - 18, &FONT_XS, "REC: RUN / STOP   ALGO: STEP", K_DIM);
 }
 
 static void pic_fx(void)
@@ -1498,7 +1866,13 @@ static void draw_disp(void)
         default: pic_vowel(); break;
         }
         break;
-    case SEC_LFO: pic_lfo(); break;
+    case SEC_LFO:
+        if (ui.lfopage)
+            pic_matrix();
+        else
+            pic_lfo();
+        break;
+    case SEC_SEQ: pic_seq(); break;
     case SEC_FX:
         if (ui.fxpage)
             pic_space();
@@ -1537,19 +1911,25 @@ static void knob(int32_t cx, int32_t cy, int id, int focus)
     drone_param_range(id, &lo, &hi);
     v = pget(id);
     nv = (v - lo) / (hi - lo);
-    m = drone_get_mod(eng, id);
+    m = drone_get_lfo_mod(eng, ui.lfo, id);
     arc(cx, cy, 19.0f, 0.0f, 1.0f, K_LINE, 3);
     if (nv > 0.005f)
         arc(cx, cy, 19.0f, 0.0f, nv, c, 3);
-    if (m != 0.0f || focus) {             /* the LFO's range, and where it is now */
-        float r0 = nv - fm_fabsf(m) * 0.5f, r1 = nv + fm_fabsf(m) * 0.5f;
+    {                                     /* each LFO's range, a ring of its colour; where they are now */
+        int l, any = 0;
         if (focus)
-            arc(cx, cy, 24.0f, 0.0f, 1.0f, RGB(56, 40, 74), 1);
-        if (m != 0.0f) {
-            arc(cx, cy, 24.0f, r0 < 0.0f ? 0.0f : r0, r1 > 1.0f ? 1.0f : r1, K_LFO, 2);
+            arc(cx, cy, 23.0f + 2.5f * (float)ui.lfo, 0.0f, 1.0f, RGB(56, 40, 74), 1);
+        for (l = 0; l < DRONE_NUM_LFOS; l++) {
+            float ml = drone_get_lfo_mod(eng, l, id), r0 = nv - fm_fabsf(ml) * 0.5f, r1 = nv + fm_fabsf(ml) * 0.5f;
+            if (ml == 0.0f)
+                continue;
+            any = 1;
+            arc(cx, cy, 23.0f + 2.5f * (float)l, r0 < 0.0f ? 0.0f : r0, r1 > 1.0f ? 1.0f : r1, LFO_COL[l], 2);
+        }
+        if (any) {
             ev = (drone_get_effective(eng, id) - lo) / (hi - lo);
             a = clamp((int32_t)(ev * (ARC_N - 1) + 0.5f), 0, ARC_N - 1);
-            disc(cx + (int32_t)(arc_c[a] * 24.0f), cy + (int32_t)(arc_s[a] * 24.0f), 2, K_TEXT);
+            disc(cx + (int32_t)(arc_c[a] * 19.0f), cy + (int32_t)(arc_s[a] * 19.0f), 2, K_TEXT);
         }
     }
     disc(cx, cy, 14, RGB(40, 40, 48));
@@ -1569,7 +1949,7 @@ static void knob(int32_t cx, int32_t cy, int id, int focus)
         const felucca_font_t *f = text_w(&FONT_S, t) > 56 ? &FONT_XS : &FONT_S;
         int32_t w = text_w(f, t), x = cx - w / 2;
         x = x < 1 ? 1 : x + w > 239 ? 239 - w : x;
-        cv_text(x, f == &FONT_S ? 66 : 68, f, t, focus ? K_LFO : c);
+        cv_text(x, f == &FONT_S ? 66 : 68, f, t, focus ? LFO_COL[ui.lfo] : c);
     }
 }
 
@@ -1599,11 +1979,56 @@ static void draw_deck(void)
             text_c(30 + i * 60, 50, &FONT_XS, L[i], K_TEXT);
         }
         text_c(210, 50, &FONT_XS, "K1-K3", K_DIM);
+    } else if (ui.sec == SEC_LFO && ui.lfopage) {   /* MATRIX: the row and what it does */
+        static const char *const L[4] = {"ROW", "LFO", "WHERE", "AMOUNT"};
+        int l = ui.mlfo, id = DEST[ui.mdest];
+        float a = 0.0f;
+        matrix_scan();
+        if (ui.mrow < mr_n) {
+            l = mr_lfo[ui.mrow];
+            id = mr_id[ui.mrow];
+            a = drone_get_lfo_mod(eng, l, id);
+        }
+        for (i = 0; i < 4; i++) {
+            if (i == 0) {
+                if (ui.mrow < mr_n) {
+                    tint(ui.mrow + 1, t);
+                } else {
+                    tcpy(t, "NEW", sizeof t);
+                }
+            } else if (i == 1) {
+                tcpy(t, "LFO ", sizeof t);
+                tint(l + 1, t + 4);
+            } else if (i == 2) {
+                dest_name(id, t);
+            } else {
+                tint(ival(a * 100.0f), t);
+                tcat(t, "%");
+            }
+            {
+                const felucca_font_t *f = text_w(&FONT_B, t) > 56 ? &FONT_XS : &FONT_B;
+                text_c(30 + i * 60, 22, f, t, i == 1 || i == 3 ? LFO_COL[l] : K_TEXT);
+            }
+            text_c(30 + i * 60, 50, &FONT_XS, L[i], K_GRAY);
+        }
     } else {
         for (i = 0; i < 4; i++) {
-            int id = knob_id(i);
-            if (id >= 0)
+            int id = knob_id(i), sp = knob_spec(i);
+            if (id >= 0) {
                 knob(30 + i * 60, 24, id, ui.lfo_down != 0);
+            } else if (sp == SPEC_STEP || sp == SPEC_FOLLOW) {
+                if (sp == SPEC_STEP) {
+                    tint(ui.sstep + 1, t);
+                } else {
+                    int f = (pget(VA(DV_FOLLOW)) > 0.5f ? 1 : 0) | (pget(VB(DV_FOLLOW)) > 0.5f ? 2 : 0);
+                    static const char *const W[4] = {"NONE", "A", "B", "A + B"};
+                    tcpy(t, W[f], sizeof t);
+                }
+                arc(30 + i * 60, 24, 19.0f, 0.0f, 1.0f, K_LINE, 3);
+                disc(30 + i * 60, 24, 14, RGB(40, 40, 48));
+                text_c(30 + i * 60, 16, &FONT_B, t, K_SEQ);
+                text_c(30 + i * 60, 50, &FONT_XS, sp == SPEC_STEP ? "STEP" : "FOLLOW", K_TEXT);
+            }
         }
     }
     cv_blit(0, DECK_Y);
@@ -1611,20 +2036,19 @@ static void draw_deck(void)
 
 static int page_moves(void)              /* a knob on this page that the LFO moves */
 {
-    int i;
-    if (pget(DP_LFO_DEPTH) <= 0.0f)
-        return 0;
+    int i, l;
     for (i = 0; i < 4; i++) {
         int id = knob_id(i);
-        if (id >= 0 && drone_get_mod(eng, id) != 0.0f)
-            return 1;
+        for (l = 0; id >= 0 && l < DRONE_NUM_LFOS; l++)
+            if (drone_get_lfo_mod(eng, l, id) != 0.0f && pget(drone_lfo_param(l, 2)) > 0.0f)
+                return 1;
     }
     return 0;
 }
 
 static int disp_animates(void)
 {
-    if (ui.sec == SEC_HOME || ui.sec == SEC_LFO || ui.sec == SEC_FX)
+    if (ui.sec == SEC_HOME || ui.sec == SEC_LFO || ui.sec == SEC_FX || ui.sec == SEC_SEQ)
         return 1;
     if (ui.sec == SEC_VOICE)
         return ui.vpage[ui.part] != 2 || page_moves();
@@ -1697,7 +2121,7 @@ void app_frame(void)
 
     /* PRESETS rests: the preset loads */
     if (ui.browse >= 0 && now - ui.browse_at > 400u) {
-        preset_load(ui.browse);
+        preset_load(ui.browse, 1);   /* it moves there over the glide time */
         ui.browse = -1;
         redraw_all();
         app_say("PRESET", cur_name);
@@ -1774,6 +2198,25 @@ int app_expect(const char *what, int *got)
         *got = ival(drone_get_mod(eng, VA(DV_LPF)) * 100.0f);
     else if (!strcmp(what, "chorus_a"))
         *got = ival(pget(VA(DV_CHORUS)) * 100.0f);
+    else if (!strcmp(what, "lfo"))
+        *got = ui.lfo;
+    else if (!strcmp(what, "lfopage"))
+        *got = ui.lfopage;
+    else if (!strcmp(what, "seqpage"))
+        *got = ui.seqpage;
+    else if (!strcmp(what, "sstep"))
+        *got = ui.sstep;
+    else if (!strcmp(what, "seq_on"))
+        *got = ival(pget(DP_SEQ_ON));
+    else if (!strcmp(what, "seq_step"))
+        *got = drone_get_seq_step(eng);
+    else if (!strcmp(what, "routes")) {
+        matrix_scan();
+        *got = mr_n;
+    } else if (!strcmp(what, "deg2"))
+        *got = ival(pget(DP_SEQ_DEG0 + 1));
+    else if (!strcmp(what, "follow_a"))
+        *got = ival(pget(VA(DV_FOLLOW)));
     else if (!strcmp(what, "fxpage"))
         *got = ui.fxpage;
     else if (!strcmp(what, "stereo_b"))

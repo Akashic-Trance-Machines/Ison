@@ -132,7 +132,7 @@ static double level_db(void) { double r = rms_n ? sqrt(rms_acc / rms_n) : 0; rms
 /* records as the first version saved them: the app must move them on */
 static void v1_patch(patch_v1_t *p, int preset, const char *name)
 {
-    float v[DP_COUNT], m[DP_COUNT];
+    float v[DP_COUNT], m[DRONE_NUM_LFOS * DP_COUNT];
     int i, k, d;
     drone_preset_get(preset, v, m);
     memset(p, 0, sizeof *p);

@@ -18,30 +18,44 @@ extern "C" {
 #define DRONE_NUM_WAVES 5
 #define DRONE_NUM_VOWELS 9
 #define DRONE_NUM_LFO_SHAPES 4
+#define DRONE_NUM_LFOS 3
 #define DRONE_OSC_PER_VOICE 30
 #define DRONE_NUM_FORMANTS 5
 #define DRONE_MAX_LAYERS 6
+#define DRONE_SEQ_STEPS 8
 
 // Global parameters
 enum {
     DP_KEY = 0,     // 0..11  (C..B)
     DP_SCALE,       // 0..DRONE_NUM_SCALES-1
-    DP_LFO_SHAPE,   // 0 sine, 1 breath, 2 shruti, 3 random
-    DP_LFO_SPEED,   // 0..1
-    DP_LFO_DEPTH,   // 0..1
+    DP_LFO_SHAPE,   // LFO 1: 0 sine, 1 breath, 2 shruti, 3 random
+    DP_LFO_SPEED,   // LFO 1: 0..1
+    DP_LFO_DEPTH,   // LFO 1: 0..1
     DP_REVERB,      // 0..1
     DP_VOLUME,      // 0..1
     DP_SPEED,       // 0..1  rate of all organic movement
     DP_TUNE_REF,    // A4 in Hz
     DP_JUST,        // 0 equal temperament, 1 just intonation
-    DP_GLIDE,       // seconds, slow chord switch
+    DP_GLIDE,       // seconds: chord, octave, wave and preset changes move over this time
     DP_REV_DECAY,   // 0..1
-    DP_VOICE_SIZE,  // 0..1 formant shift (0.5 = neutral)
+    DP_VOICE_SIZE,  // 0..1 (0.5 neutral; up: a bigger voice, formants lower)
     DP_BREATH,      // 0..1
     DP_WIDTH,       // 0..1 mid/side width of the whole sound
     DP_POWER,       // 0/1
     DP_SHIMMER,     // 0..1 octave-up feedback inside the reverb
-    DP_VOICE_BASE
+    DP_LFO2_SHAPE,
+    DP_LFO2_SPEED,
+    DP_LFO2_DEPTH,
+    DP_LFO3_SHAPE,
+    DP_LFO3_SPEED,
+    DP_LFO3_DEPTH,
+    DP_SEQ_ON,      // 0/1 the chord sequencer runs
+    DP_SEQ_BPM,     // 20..200
+    DP_SEQ_BEATS,   // 1..16 beats a step
+    DP_SEQ_LEN,     // 1..DRONE_SEQ_STEPS steps in the loop
+    DP_SEQ_DEG0,    // .. +7: each step's scale degree, 0..6 (I..VII)
+    DP_SEQ_OCT0 = DP_SEQ_DEG0 + DRONE_SEQ_STEPS, // .. +7: each step pushed or pulled an octave, -1..1
+    DP_VOICE_BASE = DP_SEQ_OCT0 + DRONE_SEQ_STEPS
 };
 
 // Per-voice parameters: id = DP_VOICE_BASE + voice * DV_COUNT + DV_x
@@ -66,6 +80,7 @@ enum {
     DV_VRES,
     DV_LOWS,        // 0..1 crossover 20..500 Hz: lows bypass the vowel bank
     DV_STEREO,      // 0..1 each oscillator its own place in the stereo field, drifting slowly
+    DV_FOLLOW,      // 0/1 the voice follows the sequencer's chords (else it holds the key's root)
     DV_COUNT
 };
 
@@ -73,6 +88,7 @@ enum { DP_COUNT = DP_VOICE_BASE + 2 * DV_COUNT };
 
 // Parameter sets saved by earlier versions (their count), which drone_migrate reads.
 #define DRONE_COUNT_V1 54
+#define DRONE_COUNT_V2 57
 
 typedef struct DroneEngine DroneEngine;
 
@@ -93,10 +109,10 @@ void drone_destroy(DroneEngine *e);
 #endif
 
 // Housekeeping, from the UI thread / main loop (never the audio callback), ~30-60x a second:
-// builds wavetables when a voice's WAVE changed. Builds at most maxFrames of the 16 frames
-// per call. Returns 1 while there is work left.
+// builds a wavetable when a voice's WAVE changed. Builds at most maxFrames frames per call.
+// Returns 1 while there is work left.
 int drone_idle(DroneEngine *e, int maxFrames);
-// Runs drone_idle until everything is built (at start-up, after loading a patch).
+// Builds both voices' current wavetables at once (before the audio starts, or with it stopped).
 void drone_prepare(DroneEngine *e);
 // CPU governor: swarm layers per chord tone, 1..DRONE_MAX_LAYERS (default all).
 void drone_set_max_layers(DroneEngine *e, int layers);
@@ -106,43 +122,64 @@ int drone_get_max_layers(const DroneEngine *e);
 
 void drone_param_range(int id, float *lo, float *hi);
 int drone_param_stepped(int id);
+// Sets a parameter now (and ends a morph of it).
 void drone_set_param(DroneEngine *e, int id, float value);
 float drone_get_param(const DroneEngine *e, int id);
-// LFO amount for a parameter, -1..1 (0 = not routed).
+// LFO amounts: how far LFO `lfo` (0..2) moves parameter id, -1..1 (0 = not routed).
+void drone_set_lfo_mod(DroneEngine *e, int lfo, int id, float amount);
+float drone_get_lfo_mod(const DroneEngine *e, int lfo, int id);
+// (LFO 1's, as before)
 void drone_set_mod(DroneEngine *e, int id, float amount);
 float drone_get_mod(const DroneEngine *e, int id);
 // Parameter value including LFO modulation (for the UI).
 float drone_get_effective(const DroneEngine *e, int id);
+// Moves every continuous parameter and LFO amount to these over `seconds` (a preset change);
+// stepped ones (key, chords, octaves, waves, vowels) change at once and move by their own
+// crossfades. POWER is left as it is. values: DP_COUNT, mods: DRONE_NUM_LFOS * DP_COUNT.
+void drone_morph(DroneEngine *e, const float *values, const float *mods, float seconds);
 
 // Renders frames of stereo audio (any frame count).
 void drone_render(DroneEngine *e, float *left, float *right, int frames);
 
 // --- UI helpers -------------------------------------------------------------
 
-float drone_get_lfo(const DroneEngine *e);        // current LFO value -1..1 (before depth)
-float drone_get_lfo_phase(const DroneEngine *e);  // 0..1
-float drone_lfo_shape(int shape, float phase);    // a deterministic shape (3, random, returns 0)
-float drone_get_peak(DroneEngine *e);             // output peak since the last call
-// One cycle of a voice's current wavetable at a position (0..1), n samples (silence while it builds).
+float drone_get_lfo(const DroneEngine *e);             // LFO 1 now, -1..1 (before depth)
+float drone_get_lfo_phase(const DroneEngine *e);       // LFO 1's phase, 0..1
+float drone_get_lfo_n(const DroneEngine *e, int lfo);  // LFO 0..2 now
+float drone_get_lfo_phase_n(const DroneEngine *e, int lfo);
+float drone_lfo_shape(int shape, float phase);         // a deterministic shape (3, random, returns 0)
+int drone_lfo_param(int lfo, int which);               // the id of LFO lfo's shape (0), speed (1), depth (2)
+float drone_get_peak(DroneEngine *e);                  // output peak since the last call
+// One cycle of a voice's current wavetable at a position (0..1), n samples.
 void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out, int n);
 // Per-oscillator state of a voice: midi note, gain (0..1), detune in cents. Returns the count.
 int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gain, float *cents);
 // Per-oscillator stereo position of a voice, -1 (left) .. 1 (right).
 void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan);
-// Current formants of a voice (centre singer).
+// Current formants of a voice (left singer).
 void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, float *q);
 // Semitone offsets (from the key) of a chord in a scale. Returns the note count.
 int drone_chord_semitones(int scale, int chord, int *out);
+// The notes a voice is playing now (the sequencer's step and octave included), as semitones
+// from the key. Returns the note count.
+int drone_voice_semitones(const DroneEngine *e, int voice, int *out);
+// A chord shape built on a scale degree (0..6, I..VII): semitones from the key. Returns the note count.
+int drone_degree_chord_semitones(int scale, int chord, int degree, int *out);
+// The triad on a scale degree: 0 major, 1 minor, 2 diminished, 3 augmented.
+int drone_triad_quality(int scale, int degree);
+// The sequencer: its step now (-1 while it is off) and how far into the step, 0..1.
+int drone_get_seq_step(const DroneEngine *e);
+float drone_get_seq_progress(const DroneEngine *e);
 
 // --- presets (drone_presets.c) ----------------------------------------------
 
 int drone_preset_count(void);
 const char *drone_preset_name(int i);
-// Fills DP_COUNT values and DP_COUNT LFO amounts.
+// Fills DP_COUNT values and DRONE_NUM_LFOS * DP_COUNT LFO amounts (LFO 1's first).
 void drone_preset_get(int i, float *values, float *mods);
-// A saved set of n values (mods = 0) or LFO amounts (mods = 1) in this version's layout (DP_COUNT):
-// the same count is copied, an earlier version's (DRONE_COUNT_V1) is moved and its new parameters
-// get Init's values. Returns 0 for a count it does not know.
+// A saved set of n values (mods = 0) or LFO 1 amounts (mods = 1) in this version's layout
+// (DP_COUNT): the same count is copied, an earlier version's (DRONE_COUNT_V1, _V2) is moved
+// and its new parameters get Init's values. Returns 0 for a count it does not know.
 int drone_migrate(const float *in, int n, float *out, int mods);
 
 #ifdef __cplusplus

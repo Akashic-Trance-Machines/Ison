@@ -7,12 +7,18 @@ import SwiftUI
 enum PID {
     static func g<T: BinaryInteger>(_ x: T) -> Int { Int(x) }
     static let key = g(DP_KEY), scale = g(DP_SCALE)
-    static let lfoShape = g(DP_LFO_SHAPE), lfoSpeed = g(DP_LFO_SPEED), lfoDepth = g(DP_LFO_DEPTH)
     static let reverb = g(DP_REVERB), volume = g(DP_VOLUME), speed = g(DP_SPEED)
     static let tuneRef = g(DP_TUNE_REF), just = g(DP_JUST), glide = g(DP_GLIDE)
     static let revDecay = g(DP_REV_DECAY), voiceSize = g(DP_VOICE_SIZE), breath = g(DP_BREATH)
     static let width = g(DP_WIDTH), power = g(DP_POWER), shimmer = g(DP_SHIMMER)
+    static let seqOn = g(DP_SEQ_ON), seqBpm = g(DP_SEQ_BPM), seqBeats = g(DP_SEQ_BEATS), seqLen = g(DP_SEQ_LEN)
     static let count = g(DP_COUNT)
+    static let lfos = g(DRONE_NUM_LFOS)
+    static let steps = g(DRONE_SEQ_STEPS)
+    /// LFO n's shape (0), speed (1) or depth (2)
+    static func lfo(_ n: Int, _ which: Int) -> Int { Int(drone_lfo_param(Int32(n), Int32(which))) }
+    static func seqDeg(_ step: Int) -> Int { g(DP_SEQ_DEG0) + step }
+    static func seqOct(_ step: Int) -> Int { g(DP_SEQ_OCT0) + step }
 }
 
 struct VoiceIDs {
@@ -38,6 +44,7 @@ struct VoiceIDs {
     var vres: Int { v(DV_VRES) }
     var lows: Int { v(DV_LOWS) }
     var stereo: Int { v(DV_STEREO) }
+    var follow: Int { v(DV_FOLLOW) }
 }
 
 let VA = VoiceIDs(voice: 0)
@@ -55,23 +62,40 @@ enum Names {
     static let vowels = ["A", "E", "I", "O", "U", "Ø", "Y", "Ɔ", "M"]
     static let vowelWords = ["ah", "eh", "ee", "oh", "oo", "eu", "uu", "aw", "hum"]
     static let lfoShapes = ["Sine", "Breath", "Shruti", "Random"]
+    static let romans = ["I", "II", "III", "IV", "V", "VI", "VII"]
 
     static func idx(_ list: [String], _ v: Float) -> String {
         let i = Int(v.rounded())
         return list.indices.contains(i) ? list[i] : "?"
     }
 
-    static func chordNotes(key: Float, scale: Float, chord: Float) -> String {
-        var out = [Int32](repeating: 0, count: 8)
-        let n = Int(drone_chord_semitones(Int32(scale.rounded()), Int32(chord.rounded()), &out))
+    /// The scale degree as a Roman numeral, by its triad: IV major, vi minor, vii° diminished, III+ augmented.
+    static func roman(scale: Float, degree: Int) -> String {
+        let d = ((degree % 7) + 7) % 7
+        switch drone_triad_quality(Int32(scale.rounded()), Int32(d)) {
+        case 1: return romans[d].lowercased()
+        case 2: return romans[d].lowercased() + "°"
+        case 3: return romans[d] + "+"
+        default: return romans[d]
+        }
+    }
+
+    static func noteNames(key: Float, semis: [Int]) -> String {
         let k = Int(key.rounded())
         var seen = Set<Int>()
         var names: [String] = []
-        for i in 0..<n {
-            let pc = (k + Int(out[i])) % 12
+        for s in semis {
+            let pc = ((k + s) % 12 + 12) % 12
             if seen.insert(pc).inserted { names.append(notes[pc]) }
         }
         return names.joined(separator: " ")
+    }
+
+    /// The notes of a degree's chord in a scale, as a voice with this chord shape would play them.
+    static func degreeNotes(key: Float, scale: Float, chord: Float, degree: Int) -> String {
+        var out = [Int32](repeating: 0, count: 8)
+        let n = Int(drone_degree_chord_semitones(Int32(scale.rounded()), Int32(chord.rounded()), Int32(degree), &out))
+        return noteNames(key: key, semis: (0..<n).map { Int(out[$0]) })
     }
 
     static func hz(_ f: Float) -> String {
@@ -94,17 +118,49 @@ enum Names {
         return i > 0 ? "+\(i)" : "\(i)"
     }
     static func pct(_ x: Float) -> String { "\(Int((x * 100).rounded()))" }
+    static func seconds(_ x: Float) -> String { String(format: "%.1f s", x) }
+    static func decay(_ x: Float) -> String { String(format: "%.0f s", 2 * powf(20, x)) }
+
+    /// A parameter's name for the matrix: the voice first where it has one.
+    static func param(_ id: Int) -> String {
+        let base = Int(DP_VOICE_BASE)
+        if id >= base {
+            let v = (id - base) / Int(DV_COUNT), d = (id - base) % Int(DV_COUNT)
+            let names = ["Chord", "Octave", "Spread", "Flutter", "Wave", "Position", v == 0 ? "Swarm" : "Choir",
+                         "Detune", "LPF", "Resonance", "Drive", "Volume", "Chorus", "Vowel on", "Vowel 1", "Vowel 2",
+                         "Vowel mix", "Vowel res", "Lows", "Stereo", "Follow"]
+            return (v == 0 ? "A · " : "B · ") + (names.indices.contains(d) ? names[d] : "?")
+        }
+        if id >= PID.seqDeg(0) && id < PID.seqDeg(PID.steps) { return "Seq step \(id - PID.seqDeg(0) + 1)" }
+        if id >= PID.seqOct(0) && id < PID.seqOct(PID.steps) { return "Seq oct \(id - PID.seqOct(0) + 1)" }
+        let g = ["Key", "Scale", "LFO 1 shape", "LFO 1 speed", "LFO 1 depth", "Reverb", "Volume", "Motion",
+                 "A4", "Tuning", "Glide", "Decay", "Size", "Breath", "Width", "Power", "Shimmer",
+                 "LFO 2 shape", "LFO 2 speed", "LFO 2 depth", "LFO 3 shape", "LFO 3 speed", "LFO 3 depth",
+                 "Seq on", "Seq BPM", "Seq beats", "Seq length"]
+        return g.indices.contains(id) ? g[id] : "?"
+    }
+
+    /// The parameters an LFO may move, in the order the matrix offers them.
+    static let destinations: [Int] = {
+        var d = [PID.voiceSize, PID.reverb, PID.shimmer, PID.revDecay, PID.width, PID.speed, PID.breath,
+                 PID.lfo(0, 1), PID.lfo(0, 2), PID.lfo(1, 1), PID.lfo(1, 2), PID.lfo(2, 1), PID.lfo(2, 2), PID.seqBpm]
+        for v in [VA, VB] {
+            d += [v.pos, v.swarm, v.detune, v.flutter, v.spread, v.stereo, v.lpf, v.res, v.drive, v.vol, v.chorus,
+                  v.vmix, v.vres, v.lows]
+        }
+        return d
+    }()
 }
 
 // MARK: - Patches
 
 struct Patch {
     var values: [Float]
-    var mods: [Float]
+    var mods: [Float] // DRONE_NUM_LFOS x DP_COUNT, LFO 1's first
 
     init() {
         values = [Float](repeating: 0, count: PID.count)
-        mods = [Float](repeating: 0, count: PID.count)
+        mods = [Float](repeating: 0, count: PID.lfos * PID.count)
     }
 }
 
@@ -113,17 +169,25 @@ struct Patch {
 enum Presets {
     static let all: [(name: String, make: () -> Patch)] = (0..<Int(drone_preset_count())).map { i in
         (String(cString: drone_preset_name(Int32(i))), {
-            var v = [Float](repeating: 0, count: PID.count)
-            var m = [Float](repeating: 0, count: PID.count)
-            drone_preset_get(Int32(i), &v, &m)
             var p = Patch()
-            p.values = v
-            p.mods = m
+            drone_preset_get(Int32(i), &p.values, &p.mods)
             return p
         })
     }
 
     static func base() -> Patch { all[0].make() }
+}
+
+/// One LFO route, for the matrix.
+struct Route: Identifiable, Hashable {
+    let lfo: Int
+    let param: Int
+    var amount: Float
+    var id: Int { lfo * 10000 + param }
+}
+
+enum Tab: String, CaseIterable {
+    case voices = "VOICES", matrix = "MATRIX", seq = "SEQUENCER"
 }
 
 // MARK: - Model
@@ -135,27 +199,36 @@ final class SynthModel: ObservableObject {
     @Published private(set) var values: [Float]
     @Published private(set) var mods: [Float]
     @Published var lfoAssign = false
+    @Published var selectedLfo = 0
+    @Published var tab: Tab = .voices
     @Published var showSettings = false
     @Published var presetName = ""
     @Published var audioError: String?
+    @Published var dark: Bool {
+        didSet {
+            ThemeStore.dark = dark
+            store.set(dark, forKey: "dark")
+        }
+    }
 
     let defaults: [Float]
     /// Smoothed output peak for the meter (written by the display, not published).
     var meter: Float = 0
-    /// Last LFO cycle, for the scope.
-    let lfoTrace = LFOTrace()
+    /// The last cycle of each LFO, for its graph.
+    let lfoTraces = (0..<Int(DRONE_NUM_LFOS)).map { _ in LFOTrace() }
 
     private let store = UserDefaults.standard
-
     private var idleTimer: Timer?
 
     init() {
         dsp = drone_create(48000)
         values = [Float](repeating: 0, count: PID.count)
-        mods = [Float](repeating: 0, count: PID.count)
+        mods = [Float](repeating: 0, count: PID.lfos * PID.count)
         defaults = Presets.base().values
+        dark = store.object(forKey: "dark") as? Bool ?? true
+        ThemeStore.dark = dark
 
-        if !restore() { load(Presets.all[1].make(), name: Presets.all[1].name) }
+        if !restore() { load(Presets.all[1].make(), name: Presets.all[1].name, morph: false) }
         // build both voices' wavetables before the audio starts
         drone_prepare(dsp)
 
@@ -167,7 +240,7 @@ final class SynthModel: ObservableObject {
 
         // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback
         let dsp = self.dsp
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in _ = drone_idle(dsp, 4) }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in _ = drone_idle(dsp, 2) }
         RunLoop.main.add(t, forMode: .common)
         idleTimer = t
     }
@@ -192,11 +265,13 @@ final class SynthModel: ObservableObject {
         drone_set_param(dsp, Int32(id), x)
     }
 
-    func setMod(_ id: Int, _ a: Float) {
+    func mod(_ lfo: Int, _ id: Int) -> Float { mods[lfo * PID.count + id] }
+
+    func setMod(_ lfo: Int, _ id: Int, _ a: Float) {
         var x = min(max(a, -1), 1)
         if abs(x) < 0.02 { x = 0 }
-        if mods[id] != x { mods[id] = x }
-        drone_set_mod(dsp, Int32(id), x)
+        if mods[lfo * PID.count + id] != x { mods[lfo * PID.count + id] = x }
+        drone_set_lfo_mod(dsp, Int32(lfo), Int32(id), x)
     }
 
     func toggle(_ id: Int) { set(id, values[id] > 0.5 ? 0 : 1) }
@@ -212,46 +287,82 @@ final class SynthModel: ObservableObject {
     }
 
     func clearMods() {
-        for i in 0..<PID.count { setMod(i, 0) }
+        for l in 0..<PID.lfos { for i in 0..<PID.count where mod(l, i) != 0 { setMod(l, i, 0) } }
+    }
+
+    /// Every route with an amount, LFO by LFO.
+    var routes: [Route] {
+        var r: [Route] = []
+        for l in 0..<PID.lfos {
+            for i in 0..<PID.count where mods[l * PID.count + i] != 0 {
+                r.append(Route(lfo: l, param: i, amount: mods[l * PID.count + i]))
+            }
+        }
+        return r
+    }
+
+    /// A new route from the selected LFO to the first destination it does not move yet.
+    func addRoute() {
+        let l = selectedLfo
+        if let id = Names.destinations.first(where: { mod(l, $0) == 0 }) { setMod(l, id, 0.5) }
+    }
+
+    func moveRoute(_ r: Route, lfo: Int? = nil, param: Int? = nil) {
+        let nl = lfo ?? r.lfo, np = param ?? r.param
+        if nl == r.lfo && np == r.param { return }
+        setMod(r.lfo, r.param, 0)
+        setMod(nl, np, r.amount)
     }
 
     // MARK: patches
 
-    func load(_ p: Patch, name: String) {
+    /// A preset: with morph, every setting moves there over the glide time (stepped ones crossfade).
+    func load(_ p: Patch, name: String, morph: Bool) {
         let power = values[PID.power]
-        for i in 0..<PID.count {
-            set(i, p.values[i])
-            setMod(i, p.mods[i])
+        if morph {
+            var target = p.values
+            target[PID.power] = power
+            drone_morph(dsp, target, p.mods, max(0.05, values[PID.glide])) // over the glide time set now
+            for i in 0..<PID.count where i != PID.power { values[i] = target[i] }
+            mods = p.mods
+        } else {
+            for i in 0..<PID.count { set(i, p.values[i]) }
+            for l in 0..<PID.lfos { for i in 0..<PID.count { setMod(l, i, p.mods[l * PID.count + i]) } }
+            // A preset never switches the sound on or off.
+            if presetName != "" { set(PID.power, power) }
         }
-        // A preset never switches the sound on or off.
-        if presetName != "" { set(PID.power, power) }
         presetName = name
     }
 
     func save() {
         store.set(values.map(Double.init), forKey: "values")
-        store.set(mods.map(Double.init), forKey: "mods")
+        store.set(mods.map(Double.init), forKey: "mods3")
         store.set(presetName, forKey: "preset")
         store.set(true, forKey: "sizeUpIsBigger")
     }
 
     private func restore() -> Bool {
-        guard let v = store.array(forKey: "values") as? [Double],
-              let m = store.array(forKey: "mods") as? [Double], v.count == m.count
-        else { return false }
+        guard let v = store.array(forKey: "values") as? [Double] else { return false }
         // an earlier version's sound is moved into this layout (core: drone_migrate)
-        let inV = v.map(Float.init), inM = m.map(Float.init)
+        let inV = v.map(Float.init)
         var p = Patch()
-        guard drone_migrate(inV, Int32(inV.count), &p.values, 0) == 1,
-              drone_migrate(inM, Int32(inM.count), &p.mods, 1) == 1
-        else { return false }
-        // saved in this layout before SIZE was turned round (up is now a bigger voice): flip it once
+        guard drone_migrate(inV, Int32(inV.count), &p.values, 0) == 1 else { return false }
+        if let m3 = store.array(forKey: "mods3") as? [Double], m3.count == PID.lfos * PID.count {
+            p.mods = m3.map(Float.init)
+        } else if let m = store.array(forKey: "mods") as? [Double] {
+            // the one LFO of earlier versions becomes LFO 1
+            var m1 = [Float](repeating: 0, count: PID.count)
+            if drone_migrate(m.map(Float.init), Int32(m.count), &m1, 1) == 1 {
+                for i in 0..<PID.count { p.mods[i] = m1[i] }
+            }
+        }
+        // saved with 57 parameters before SIZE was turned round (up is now a bigger voice): flip it once
         // (a 54-value set is flipped by drone_migrate)
-        if inV.count == PID.count && !store.bool(forKey: "sizeUpIsBigger") {
+        if inV.count == Int(DRONE_COUNT_V2) && !store.bool(forKey: "sizeUpIsBigger") {
             p.values[PID.voiceSize] = 1 - p.values[PID.voiceSize]
             p.mods[PID.voiceSize] = -p.mods[PID.voiceSize]
         }
-        load(p, name: store.string(forKey: "preset") ?? "Init")
+        load(p, name: store.string(forKey: "preset") ?? "Init", morph: false)
         return true
     }
 }

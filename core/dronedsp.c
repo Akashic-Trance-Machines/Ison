@@ -1,16 +1,18 @@
 // Drone Synth DSP core.
 //
 // Signal flow per voice:
-//   30 wavetable oscillators (5 chord tones x 6 swarm layers)
-//     -> 3 buses (left / centre / right "singers")
-//     -> vowel bank per bus (5 parallel zero-delay band-passes; lows bypass it)
-//     -> stereo -> 24 dB low-pass -> drive -> volume -> chorus
-// Both voices -> reverb -> master volume -> limiter.
+//   30 wavetable oscillators (5 chord tones x 6 swarm layers), each with its own place in the
+//   stereo field -> left and right "singers" -> a vowel bank each (5 parallel zero-delay
+//   band-passes; the lows bypass it) -> mid/side width -> 24 dB low-pass -> drive -> volume -> chorus
+// Both voices -> reverb (with shimmer) -> master volume -> limiter.
 //
-// Portable: float only, no libm with DRONE_NO_LIBM, one memory block.
-// Each voice owns a band-limited wavetable bank (16 frames x 8 mip levels, int16,
-// 39 KB) that drone_idle() rebuilds when the voice's WAVE changes; the audio side
-// fades the voice out and back in around a rebuild.
+// Changes move: when a chord, octave, key, sequencer step or wave changes, each oscillator in turn
+// (at its own moment within the glide time) hands its old note to a "ghost" that fades out while it
+// fades in with the new one. A wave change builds the new table into the voice's second bank
+// (drone_idle, outside the audio callback); ghosts keep reading the old one until they are gone.
+// A preset change (drone_morph) moves every continuous parameter over the glide time.
+//
+// Portable: float only, no libm with DRONE_NO_LIBM, no libc with DRONE_NO_LIBC, one memory block.
 
 #include "dronedsp.h"
 
@@ -82,6 +84,7 @@ static inline void st_store(int *p, int v)
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 static inline int d_round(float x) { return (int)D_FLOOR(x + 0.5f); }
+static inline float smooth3(float x) { return x * x * (3.0f - 2.0f * x); }
 
 static float d_atan(float x)
 {
@@ -104,8 +107,12 @@ static float d_atan(float x)
 // ---------------------------------------------------------------------------
 // Sizes
 
+#ifndef DRONE_GHOSTS
+#define DRONE_GHOSTS 16    // per voice: oscillators fading out with an old note or wave
+#endif
+#define NGHOST DRONE_GHOSTS
 #define NT DRONE_NUM_WAVES
-#define NF 16      // wavetable frames (position)
+#define NF 8       // wavetable frames (position)
 #define NL 8       // mip levels
 #define MAXH 128   // harmonics in level 0
 #define SIN_N 512
@@ -114,6 +121,7 @@ static float d_atan(float x)
 #define NOSC (NTONES * NUNI)
 #define NBUS 2     // left and right "singers", each through its own vowel bank
 #define NFORM DRONE_NUM_FORMANTS
+#define NLFO DRONE_NUM_LFOS
 #define CTRL 32
 #define RV_N 8
 
@@ -216,6 +224,12 @@ static const float RV_MOD_HZ[4] = {0.11f, 0.17f, 0.23f, 0.31f};
 #define SH_WIN_S 0.04f     // shimmer: the pitch shifter's window
 #define SH_BUF_S 0.045f
 
+static const int LFO_IDS[NLFO][3] = {
+    {DP_LFO_SHAPE, DP_LFO_SPEED, DP_LFO_DEPTH},
+    {DP_LFO2_SHAPE, DP_LFO2_SPEED, DP_LFO2_DEPTH},
+    {DP_LFO3_SHAPE, DP_LFO3_SPEED, DP_LFO3_DEPTH},
+};
+
 // ---------------------------------------------------------------------------
 // Random
 
@@ -254,9 +268,11 @@ static inline float wander_tick(Wander *w, uint32_t *rng, float dt, float rate)
 
 typedef struct {
     uint32_t phase, inc;
-    int active, key, semis, shift, level;
-    float env, glideRand, att;
-    float gPrevL, gPrevR, dispGain, dispCents, dispMidi, dispPan;
+    int active, key, semis, shift, level, bank;
+    float env, rate, glideRand, att, g0;     // env 0..1 fading in (a slot) or out (a ghost)
+    float wait;                              // a slot: seconds before it moves to its new note (-1: not waiting)
+    float gPrevL, gPrevR, panL, panR;        // the last block's gains; a ghost's pan gains
+    float dispGain, dispCents, dispMidi, dispPan;
     Wander w1, w2, w3, w4;
     float vibPh, vibRate;
     uint32_t rng;
@@ -291,20 +307,19 @@ typedef struct {
     float shPh, shInc, shWin, shPrev, shLp;
 } Reverb;
 
-enum { BANK_READY = 0, BANK_FADING, BANK_BUILD };
+enum { BUILD_IDLE = 0, BUILD_ASKED };
 
 typedef struct {
     Osc osc[NOSC];
+    Osc ghost[NGHOST];
     int choir;
-    // wavetable bank
-    int16_t *bank;
-    float frameGain[NF];
-    int bankWave;          // wave in the bank (-1 none)
-    int bankState;         // BANK_*: written with release, read with acquire
-    int buildWave;         // wave the audio side asks for
-    int buildingWave;      // wave the idle side is building
-    int buildFrame;
-    float waveGain;
+    // two wavetable banks: new notes read `cur`; the other holds the wave being left, or the next one
+    int16_t *bank[2];
+    float frameGain[2][NF];
+    int bankWave[2];       // the wave each bank holds (-1 none)
+    int cur;
+    int build;             // BUILD_*: the audio side asks (release), drone_idle builds and answers
+    int buildBank, buildWave, buildingWave, buildFrame;
     float norm, act;
     // vowel
     float vLogF[2][NFORM], vDb[2][NFORM], vLogBw[2][NFORM];
@@ -326,12 +341,18 @@ struct DroneEngine {
     size_t memSize;
     uint8_t *audioMem;     // start of the rate-dependent buffers
     float *scratch;        // wavetable building
-    float p[DP_COUNT], mod[DP_COUNT], eff[DP_COUNT], sm[DP_COUNT];
+    float p[DP_COUNT], mod[NLFO][DP_COUNT], eff[DP_COUNT], sm[DP_COUNT];
+    // morph: where each parameter / LFO amount is going and how fast (per second; 0: not moving)
+    float target[DP_COUNT], rate[DP_COUNT];
+    float modTarget[NLFO][DP_COUNT], modRate[NLFO][DP_COUNT];
+    float vowelTime, vowelTimeLeft;
     int smInit;
-    float lfoPhase;
-    float lfoVal, driftA, driftB;
+    float lfoPhase[NLFO], lfoVal[NLFO], driftA[NLFO], driftB[NLFO];
     uint32_t rng;
     int maxLayers;
+    // sequencer
+    int seqOn, seqStep;
+    float seqBeat;
     Voice voice[2];
     Reverb rev;
     float masterPrev, power;
@@ -356,13 +377,24 @@ void drone_param_range(int id, float *lo, float *hi)
 {
     float a = 0.0f, b = 1.0f;
     if (id < DP_VOICE_BASE) {
-        switch (id) {
-        case DP_KEY: b = 11.0f; break;
-        case DP_SCALE: b = (float)(DRONE_NUM_SCALES - 1); break;
-        case DP_LFO_SHAPE: b = (float)(DRONE_NUM_LFO_SHAPES - 1); break;
-        case DP_TUNE_REF: a = 400.0f; b = 480.0f; break;
-        case DP_GLIDE: a = 0.05f; b = 12.0f; break;
-        default: break;
+        if (id >= DP_SEQ_DEG0 && id < DP_SEQ_DEG0 + DRONE_SEQ_STEPS) {
+            b = 6.0f;
+        } else if (id >= DP_SEQ_OCT0 && id < DP_SEQ_OCT0 + DRONE_SEQ_STEPS) {
+            a = -1.0f;
+        } else {
+            switch (id) {
+            case DP_KEY: b = 11.0f; break;
+            case DP_SCALE: b = (float)(DRONE_NUM_SCALES - 1); break;
+            case DP_LFO_SHAPE:
+            case DP_LFO2_SHAPE:
+            case DP_LFO3_SHAPE: b = (float)(DRONE_NUM_LFO_SHAPES - 1); break;
+            case DP_TUNE_REF: a = 400.0f; b = 480.0f; break;
+            case DP_GLIDE: a = 0.05f; b = 12.0f; break;
+            case DP_SEQ_BPM: a = 20.0f; b = 200.0f; break;
+            case DP_SEQ_BEATS: a = 1.0f; b = 16.0f; break;
+            case DP_SEQ_LEN: a = 1.0f; b = (float)DRONE_SEQ_STEPS; break;
+            default: break;
+            }
         }
     } else {
         switch ((id - DP_VOICE_BASE) % DV_COUNT) {
@@ -380,20 +412,48 @@ void drone_param_range(int id, float *lo, float *hi)
 
 int drone_param_stepped(int id)
 {
-    if (id < DP_VOICE_BASE) return id == DP_KEY || id == DP_SCALE || id == DP_LFO_SHAPE || id == DP_JUST || id == DP_POWER;
+    if (id < DP_VOICE_BASE) {
+        if (id >= DP_SEQ_DEG0 && id < DP_VOICE_BASE) return 1;
+        return id == DP_KEY || id == DP_SCALE || id == DP_LFO_SHAPE || id == DP_LFO2_SHAPE || id == DP_LFO3_SHAPE ||
+               id == DP_JUST || id == DP_POWER || id == DP_SEQ_ON || id == DP_SEQ_BEATS || id == DP_SEQ_LEN;
+    }
     int v = (id - DP_VOICE_BASE) % DV_COUNT;
-    return v == DV_CHORD || v == DV_OCT || v == DV_WAVE || v == DV_VOWEL_ON || v == DV_VOWEL1 || v == DV_VOWEL2;
+    return v == DV_CHORD || v == DV_OCT || v == DV_WAVE || v == DV_VOWEL_ON || v == DV_VOWEL1 || v == DV_VOWEL2 ||
+           v == DV_FOLLOW;
 }
+
+int drone_lfo_param(int lfo, int which)
+{
+    if (lfo < 0 || lfo >= NLFO || which < 0 || which > 2) return -1;
+    return LFO_IDS[lfo][which];
+}
+
+static int degree_semis(int scale, int k) { return SCALES[scale][k % 7] + 12 * (k / 7); }
 
 int drone_chord_semitones(int scale, int chord, int *out)
 {
     if (scale < 0 || scale >= DRONE_NUM_SCALES || chord < 0 || chord >= DRONE_NUM_CHORDS) return 0;
     int n = CHORD_N[chord];
-    for (int t = 0; t < n; t++) {
-        int d = CHORD_DEG[chord][t];
-        out[t] = SCALES[scale][d % 7] + 12 * (d / 7);
-    }
+    for (int t = 0; t < n; t++) out[t] = degree_semis(scale, CHORD_DEG[chord][t]);
     return n;
+}
+
+int drone_degree_chord_semitones(int scale, int chord, int degree, int *out)
+{
+    if (scale < 0 || scale >= DRONE_NUM_SCALES || chord < 0 || chord >= DRONE_NUM_CHORDS || degree < 0) return 0;
+    int n = CHORD_N[chord];
+    for (int t = 0; t < n; t++) out[t] = degree_semis(scale, degree + CHORD_DEG[chord][t]);
+    return n;
+}
+
+int drone_triad_quality(int scale, int degree)
+{
+    if (scale < 0 || scale >= DRONE_NUM_SCALES) return 0;
+    degree = ((degree % 7) + 7) % 7;
+    int r = degree_semis(scale, degree);
+    int third = degree_semis(scale, degree + 2) - r, fifth = degree_semis(scale, degree + 4) - r;
+    if (third == 4) return fifth == 8 ? 3 : 0;
+    return fifth == 6 ? 2 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +541,7 @@ static void gen_coefs(int table, float p, float *c, float *s)
 // Scratch for building one frame: acc[512] + frame[FRAME_LEN] + c/s[MAXH+1].
 #define SCRATCH_FLOATS (SIN_N + FRAME_LEN + 2 * (MAXH + 1))
 
-// Builds frame f of a wave into the bank (int16, its own gain).
+// Builds frame f of a wave into a bank (int16, its own gain).
 static void build_frame(int16_t *bank, float *frameGain, int table, int f, float *scratch)
 {
     float *acc = scratch;
@@ -521,46 +581,27 @@ static void build_frame(int16_t *bank, float *frameGain, int table, int f, float
     frameGain[f] = peak / 32767.0f;
 }
 
-int drone_migrate(const float *in, int n, float *out, int mods)
-{
-    float dv[DP_COUNT], dm[DP_COUNT];
-    if (n == DP_COUNT) {
-        memcpy(out, in, sizeof(float) * DP_COUNT);
-        return 1;
-    }
-    if (n != DRONE_COUNT_V1) return 0;
-    // v1: 16 globals (DP_KEY..DP_POWER), then two voices of 19 (DV_CHORD..DV_LOWS);
-    // since then DP_SHIMMER and DV_STEREO came, each after the last of its kind
-    drone_preset_get(0, dv, dm);
-    for (int i = 0; i < DP_COUNT; i++) out[i] = mods ? 0.0f : dv[i];
-    for (int i = 0; i < 16; i++) out[i] = in[i];
-    for (int v = 0; v < 2; v++)
-        for (int d = 0; d < 19; d++) out[DP_VOICE_BASE + v * DV_COUNT + d] = in[16 + v * 19 + d];
-    // v1's voice size ran the other way (up: formants higher); now up is a bigger voice
-    out[DP_VOICE_SIZE] = mods ? -out[DP_VOICE_SIZE] : 1.0f - out[DP_VOICE_SIZE];
-    return 1;
-}
-
 int drone_idle(DroneEngine *e, int maxFrames)
 {
     int busy = 0;
     for (int vi = 0; vi < 2; vi++) {
         Voice *v = &e->voice[vi];
-        if (ST_LOAD(&v->bankState) != BANK_BUILD) continue;
+        if (ST_LOAD(&v->build) != BUILD_ASKED) continue;
+        int b = v->buildBank;
         if (v->buildFrame == 0) v->buildingWave = ST_LOAD(&v->buildWave);
         while (maxFrames > 0 && v->buildFrame < NF) {
             if (ST_LOAD(&v->buildWave) != v->buildingWave) { // asked for another wave meanwhile
                 v->buildingWave = ST_LOAD(&v->buildWave);
                 v->buildFrame = 0;
             }
-            build_frame(v->bank, v->frameGain, v->buildingWave, v->buildFrame, e->scratch);
+            build_frame(v->bank[b], v->frameGain[b], v->buildingWave, v->buildFrame, e->scratch);
             v->buildFrame++;
             maxFrames--;
         }
         if (v->buildFrame >= NF) {
-            v->bankWave = v->buildingWave;
+            v->bankWave[b] = v->buildingWave;
             v->buildFrame = 0;
-            ST_STORE(&v->bankState, BANK_READY);
+            ST_STORE(&v->build, BUILD_IDLE);
         } else {
             busy = 1;
         }
@@ -573,21 +614,20 @@ void drone_prepare(DroneEngine *e)
     for (int vi = 0; vi < 2; vi++) {
         Voice *v = &e->voice[vi];
         int want = d_round(e->p[DP_VOICE_BASE + vi * DV_COUNT + DV_WAVE]);
-        if (v->bankWave != want && ST_LOAD(&v->bankState) == BANK_READY) {
-            v->buildWave = want;
-            v->buildFrame = 0;
-            v->waveGain = 0.0f;
-            ST_STORE(&v->bankState, BANK_BUILD);
+        if (v->bankWave[v->cur] != want) {
+            for (int f = 0; f < NF; f++) build_frame(v->bank[v->cur], v->frameGain[v->cur], want, f, e->scratch);
+            v->bankWave[v->cur] = want;
         }
-    }
-    while (drone_idle(e, NF)) {
+        v->build = BUILD_IDLE;
+        v->buildFrame = 0;
     }
 }
 
 void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out, int n)
 {
     const Voice *v = &e->voice[voice & 1];
-    if (ST_LOAD(&v->bankState) != BANK_READY || v->bankWave < 0) {
+    int b = v->cur;
+    if (v->bankWave[b] < 0) {
         for (int i = 0; i < n; i++) out[i] = 0.0f;
         return;
     }
@@ -595,12 +635,12 @@ void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out
     int fa = (int)fp;
     if (fa > NF - 2) fa = NF - 2;
     float fr = fp - (float)fa;
-    const int16_t *a = v->bank + fa * FRAME_LEN + LV_OFF[2], *b = a + FRAME_LEN;
-    float ga = v->frameGain[fa], gb = v->frameGain[fa + 1];
+    const int16_t *a = v->bank[b] + fa * FRAME_LEN + LV_OFF[2], *bb = a + FRAME_LEN;
+    float ga = v->frameGain[b][fa], gb = v->frameGain[b][fa + 1];
     int size = 1 << LV_BITS[2];
     for (int i = 0; i < n; i++) {
         int idx = (int)((float)i * (float)size / (float)n) & (size - 1);
-        out[i] = lerpf((float)a[idx] * ga, (float)b[idx] * gb, fr);
+        out[i] = lerpf((float)a[idx] * ga, (float)bb[idx] * gb, fr);
     }
 }
 
@@ -644,10 +684,29 @@ static size_t audio_bytes(float sr)
 
 static size_t fixed_bytes(void)
 {
-    return align8(sizeof(DroneEngine)) + 2 * align8(sizeof(int16_t) * BANK_LEN) + align8(sizeof(float) * SCRATCH_FLOATS);
+    return align8(sizeof(DroneEngine)) + 4 * align8(sizeof(int16_t) * BANK_LEN) + align8(sizeof(float) * SCRATCH_FLOATS);
 }
 
 size_t drone_mem_size(float maxSampleRate) { return fixed_bytes() + audio_bytes(maxSampleRate) + 64; }
+
+static void osc_init(Osc *o, uint32_t seed)
+{
+    memset(o, 0, sizeof(Osc));
+    o->rng = seed;
+    xs32(&o->rng);
+    o->phase = xs32(&o->rng);
+    o->glideRand = 0.6f + frand(&o->rng);
+    o->vibRate = 4.6f + 1.6f * frand(&o->rng);
+    o->vibPh = frand(&o->rng) * TWO_PI_F;
+    o->att = 1.0f;
+    o->wait = -1.0f;
+    o->w1.target = frands(&o->rng);
+    o->w2.target = frands(&o->rng);
+    o->w3.target = frands(&o->rng);
+    o->w2.v = o->w2.v2 = frands(&o->rng) * 0.5f;
+    o->w4.target = frands(&o->rng);
+    o->w4.v = o->w4.v2 = frands(&o->rng) * 0.5f;
+}
 
 // Carves the rate-dependent buffers and resets all audio state.
 static void init_audio(DroneEngine *e, float sr)
@@ -658,47 +717,35 @@ static void init_audio(DroneEngine *e, float sr)
     memset(a.p, 0, a.size);
 
     e->smInit = 0;
-    e->lfoPhase = 0.0f;
-    e->lfoVal = 0.0f;
-    e->driftA = e->driftB = 0.0f;
+    for (int l = 0; l < NLFO; l++) e->lfoPhase[l] = e->lfoVal[l] = e->driftA[l] = e->driftB[l] = 0.0f;
     e->masterPrev = 0.0f;
     e->power = 0.0f;
     e->dcX[0] = e->dcX[1] = e->dcY[0] = e->dcY[1] = 0.0f;
     e->limEnv = 0.0f;
     e->peak = 0.0f;
+    e->seqOn = 0;
+    e->seqStep = 0;
+    e->seqBeat = 0.0f;
 
     for (int vi = 0; vi < 2; vi++) {
         Voice *v = &e->voice[vi];
-        // keep the wavetable bank across a rate change
-        int16_t *bank = v->bank;
-        float fg[NF];
+        // keep the wavetable banks across a rate change
+        int16_t *bank[2] = {v->bank[0], v->bank[1]};
+        float fg[2][NF];
         memcpy(fg, v->frameGain, sizeof(fg));
-        int bankWave = v->bankWave, bankState = v->bankState, buildWave = v->buildWave;
+        int bw[2] = {v->bankWave[0], v->bankWave[1]}, cur = v->cur;
         memset(v, 0, sizeof(Voice));
-        v->bank = bank;
+        v->bank[0] = bank[0];
+        v->bank[1] = bank[1];
         memcpy(v->frameGain, fg, sizeof(fg));
-        v->bankWave = bankWave;
-        v->bankState = bankState == BANK_FADING ? BANK_READY : bankState;
-        v->buildWave = buildWave;
+        v->bankWave[0] = bw[0];
+        v->bankWave[1] = bw[1];
+        v->cur = cur;
+        v->build = BUILD_IDLE;
         v->choir = vi == 1;
         v->norm = 1.0f;
         v->rng = 0x9E3779B9u * (uint32_t)(vi + 1);
-        for (int i = 0; i < NOSC; i++) {
-            Osc *o = &v->osc[i];
-            o->rng = 0x1234567u + 7919u * (uint32_t)(i + 1) + 104729u * (uint32_t)vi;
-            xs32(&o->rng);
-            o->phase = xs32(&o->rng);
-            o->glideRand = 0.6f + frand(&o->rng);
-            o->vibRate = 4.6f + 1.6f * frand(&o->rng);
-            o->vibPh = frand(&o->rng) * TWO_PI_F;
-            o->att = 1.0f;
-            o->w1.target = frands(&o->rng);
-            o->w2.target = frands(&o->rng);
-            o->w3.target = frands(&o->rng);
-            o->w2.v = o->w2.v2 = frands(&o->rng) * 0.5f;
-            o->w4.target = frands(&o->rng);
-            o->w4.v = o->w4.v2 = frands(&o->rng) * 0.5f;
-        }
+        for (int i = 0; i < NOSC; i++) osc_init(&v->osc[i], 0x1234567u + 7919u * (uint32_t)(i + 1) + 104729u * (uint32_t)vi);
         Chorus *ch = &v->ch;
         ch->size = ch_size(sr);
         for (int c = 0; c < 2; c++) ch->b[c] = (float *)arena_take(&a, sizeof(float) * (size_t)ch->size);
@@ -749,14 +796,17 @@ DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float 
     e->memSize = size;
     e->maxSr = maxSampleRate;
     for (int vi = 0; vi < 2; vi++) {
-        e->voice[vi].bank = (int16_t *)arena_take(&a, sizeof(int16_t) * BANK_LEN);
-        e->voice[vi].bankWave = -1;
-        e->voice[vi].bankState = BANK_READY;
+        for (int b = 0; b < 2; b++) {
+            e->voice[vi].bank[b] = (int16_t *)arena_take(&a, sizeof(int16_t) * BANK_LEN);
+            e->voice[vi].bankWave[b] = -1;
+        }
+        e->voice[vi].cur = 0;
     }
     e->scratch = (float *)arena_take(&a, sizeof(float) * SCRATCH_FLOATS);
     e->audioMem = a.p + a.used;
     e->rng = 0xC0FFEEu;
     e->maxLayers = NUNI;
+    e->vowelTime = 0.07f;
     for (int i = 0; i < DP_COUNT; i++) {
         float lo, hi;
         drone_param_range(i, &lo, &hi);
@@ -768,6 +818,10 @@ DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float 
     e->p[DP_WIDTH] = 0.7f;
     e->p[DP_VOLUME] = 0.7f;
     e->p[DP_SPEED] = 0.5f;
+    e->p[DP_SEQ_BPM] = 60.0f;
+    e->p[DP_SEQ_BEATS] = 4.0f;
+    e->p[DP_SEQ_LEN] = 4.0f;
+    for (int i = 0; i < DP_COUNT; i++) e->target[i] = e->p[i];
     init_audio(e, sampleRate);
     return e;
 }
@@ -808,21 +862,59 @@ void drone_set_param(DroneEngine *e, int id, float value)
     if (id < 0 || id >= DP_COUNT) return;
     float lo, hi;
     drone_param_range(id, &lo, &hi);
-    e->p[id] = clampf(value, lo, hi);
+    e->p[id] = e->target[id] = clampf(value, lo, hi);
+    e->rate[id] = 0.0f;
 }
 
 float drone_get_param(const DroneEngine *e, int id) { return (id < 0 || id >= DP_COUNT) ? 0.0f : e->p[id]; }
 
-void drone_set_mod(DroneEngine *e, int id, float amount)
+void drone_set_lfo_mod(DroneEngine *e, int lfo, int id, float amount)
 {
-    if (id < 0 || id >= DP_COUNT) return;
-    e->mod[id] = clampf(amount, -1.0f, 1.0f);
+    if (id < 0 || id >= DP_COUNT || lfo < 0 || lfo >= NLFO) return;
+    e->mod[lfo][id] = e->modTarget[lfo][id] = clampf(amount, -1.0f, 1.0f);
+    e->modRate[lfo][id] = 0.0f;
 }
 
-float drone_get_mod(const DroneEngine *e, int id) { return (id < 0 || id >= DP_COUNT) ? 0.0f : e->mod[id]; }
+float drone_get_lfo_mod(const DroneEngine *e, int lfo, int id)
+{
+    return (id < 0 || id >= DP_COUNT || lfo < 0 || lfo >= NLFO) ? 0.0f : e->mod[lfo][id];
+}
+
+void drone_set_mod(DroneEngine *e, int id, float amount) { drone_set_lfo_mod(e, 0, id, amount); }
+float drone_get_mod(const DroneEngine *e, int id) { return drone_get_lfo_mod(e, 0, id); }
+
+void drone_morph(DroneEngine *e, const float *values, const float *mods, float seconds)
+{
+    if (seconds < 0.05f) seconds = 0.05f;
+    for (int id = 0; id < DP_COUNT; id++) {
+        if (id == DP_POWER) continue;
+        float lo, hi, x;
+        drone_param_range(id, &lo, &hi);
+        x = clampf(values[id], lo, hi);
+        if (drone_param_stepped(id)) {
+            e->p[id] = e->target[id] = x;
+            e->rate[id] = 0.0f;
+        } else {
+            e->target[id] = x;
+            e->rate[id] = D_FABS(x - e->p[id]) / seconds;
+            if (e->rate[id] == 0.0f) e->p[id] = x;
+        }
+        for (int l = 0; l < NLFO; l++) {
+            float m = clampf(mods[l * DP_COUNT + id], -1.0f, 1.0f);
+            e->modTarget[l][id] = m;
+            e->modRate[l][id] = D_FABS(m - e->mod[l][id]) / seconds;
+            if (e->modRate[l][id] == 0.0f) e->mod[l][id] = m;
+        }
+    }
+    e->vowelTime = seconds * 0.8f;   // the vowels glide too
+    e->vowelTimeLeft = seconds;
+}
+
 float drone_get_effective(const DroneEngine *e, int id) { return (id < 0 || id >= DP_COUNT) ? 0.0f : e->eff[id]; }
-float drone_get_lfo(const DroneEngine *e) { return e->lfoVal; }
-float drone_get_lfo_phase(const DroneEngine *e) { return e->lfoPhase; }
+float drone_get_lfo(const DroneEngine *e) { return e->lfoVal[0]; }
+float drone_get_lfo_phase(const DroneEngine *e) { return e->lfoPhase[0]; }
+float drone_get_lfo_n(const DroneEngine *e, int lfo) { return (lfo < 0 || lfo >= NLFO) ? 0.0f : e->lfoVal[lfo]; }
+float drone_get_lfo_phase_n(const DroneEngine *e, int lfo) { return (lfo < 0 || lfo >= NLFO) ? 0.0f : e->lfoPhase[lfo]; }
 
 float drone_get_peak(DroneEngine *e)
 {
@@ -858,6 +950,35 @@ void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, 
     }
 }
 
+int drone_get_seq_step(const DroneEngine *e) { return e->p[DP_SEQ_ON] > 0.5f ? e->seqStep : -1; }
+
+float drone_get_seq_progress(const DroneEngine *e)
+{
+    float beats = e->eff[DP_SEQ_BEATS];
+    return beats > 0.0f ? clampf(e->seqBeat / beats, 0.0f, 1.0f) : 0.0f;
+}
+
+// The sequencer's degree and octave for a voice now (0, 0 when it is off or the voice holds).
+static void seq_now(const DroneEngine *e, int vi, int *deg, int *oct)
+{
+    *deg = 0;
+    *oct = 0;
+    if (e->eff[DP_SEQ_ON] < 0.5f || e->eff[DP_VOICE_BASE + vi * DV_COUNT + DV_FOLLOW] < 0.5f) return;
+    *deg = (int)e->eff[DP_SEQ_DEG0 + e->seqStep];
+    *oct = (int)e->eff[DP_SEQ_OCT0 + e->seqStep];
+}
+
+int drone_voice_semitones(const DroneEngine *e, int voice, int *out)
+{
+    int vi = voice & 1, deg, oct;
+    int scale = (int)e->eff[DP_SCALE], chord = (int)e->eff[DP_VOICE_BASE + vi * DV_COUNT + DV_CHORD];
+    if (scale < 0 || scale >= DRONE_NUM_SCALES || chord < 0 || chord >= DRONE_NUM_CHORDS) return 0;
+    seq_now(e, vi, &deg, &oct);
+    int n = CHORD_N[chord];
+    for (int t = 0; t < n; t++) out[t] = degree_semis(scale, deg + CHORD_DEG[chord][t]) + 12 * oct;
+    return n;
+}
+
 // ---------------------------------------------------------------------------
 // Control rate
 
@@ -879,33 +1000,57 @@ float drone_lfo_shape(int shape, float ph)
 
 static void lfo_tick(DroneEngine *e, float dt)
 {
-    float hz = 0.02f * D_EXP2(e->p[DP_LFO_SPEED] * 9.0f);
-    e->lfoPhase += hz * dt;
-    if (e->lfoPhase >= 1.0f) {
-        e->lfoPhase -= D_FLOOR(e->lfoPhase);
-        e->driftA = e->driftB;
-        e->driftB = frands(&e->rng);
+    for (int l = 0; l < NLFO; l++) {
+        float hz = 0.02f * D_EXP2(e->p[LFO_IDS[l][1]] * 9.0f);
+        e->lfoPhase[l] += hz * dt;
+        if (e->lfoPhase[l] >= 1.0f) {
+            e->lfoPhase[l] -= D_FLOOR(e->lfoPhase[l]);
+            e->driftA[l] = e->driftB[l];
+            e->driftB[l] = frands(&e->rng);
+        }
+        float ph = e->lfoPhase[l];
+        int shape = d_round(e->p[LFO_IDS[l][0]]);
+        if (shape == 3) { // random: smooth steps
+            float u = 0.5f - 0.5f * D_COS(PI_F * ph);
+            e->lfoVal[l] = lerpf(e->driftA[l], e->driftB[l], u);
+        } else {
+            e->lfoVal[l] = drone_lfo_shape(shape, ph);
+        }
     }
-    float ph = e->lfoPhase;
-    int shape = d_round(e->p[DP_LFO_SHAPE]);
-    if (shape == 3) { // random: smooth steps
-        float u = 0.5f - 0.5f * D_COS(PI_F * ph);
-        e->lfoVal = lerpf(e->driftA, e->driftB, u);
-    } else {
-        e->lfoVal = drone_lfo_shape(shape, ph);
-    }
+}
+
+static inline float move_to(float x, float target, float step)
+{
+    if (x < target) return x + step < target ? x + step : target;
+    return x - step > target ? x - step : target;
 }
 
 static void params_tick(DroneEngine *e, float dt)
 {
-    float depth = e->p[DP_LFO_DEPTH];
     float coef = 1.0f - D_EXP(-dt / 0.03f);
+    float lv[NLFO];
+    for (int l = 0; l < NLFO; l++) lv[l] = e->lfoVal[l] * e->p[LFO_IDS[l][2]];
+    if (e->vowelTimeLeft > 0.0f) {
+        e->vowelTimeLeft -= dt;
+        if (e->vowelTimeLeft <= 0.0f) e->vowelTime = 0.07f;
+    }
     for (int id = 0; id < DP_COUNT; id++) {
         float lo, hi;
         drone_param_range(id, &lo, &hi);
-        float x = e->p[id];
-        float m = e->mod[id];
-        if (m != 0.0f) x += e->lfoVal * depth * m * 0.5f * (hi - lo);
+        // a morph moves the base value and the LFO amounts
+        if (e->rate[id] > 0.0f) {
+            e->p[id] = move_to(e->p[id], e->target[id], e->rate[id] * dt);
+            if (e->p[id] == e->target[id]) e->rate[id] = 0.0f;
+        }
+        float x = e->p[id], mt = 0.0f;
+        for (int l = 0; l < NLFO; l++) {
+            if (e->modRate[l][id] > 0.0f) {
+                e->mod[l][id] = move_to(e->mod[l][id], e->modTarget[l][id], e->modRate[l][id] * dt);
+                if (e->mod[l][id] == e->modTarget[l][id]) e->modRate[l][id] = 0.0f;
+            }
+            mt += lv[l] * e->mod[l][id];
+        }
+        if (mt != 0.0f) x += mt * 0.5f * (hi - lo);
         x = clampf(x, lo, hi);
         if (drone_param_stepped(id)) {
             x = (float)d_round(x);
@@ -918,6 +1063,26 @@ static void params_tick(DroneEngine *e, float dt)
         }
     }
     e->smInit = 1;
+}
+
+static void seq_tick(DroneEngine *e, float dt)
+{
+    int on = e->eff[DP_SEQ_ON] > 0.5f;
+    int len = (int)e->eff[DP_SEQ_LEN];
+    float beats = e->eff[DP_SEQ_BEATS];
+    if (on && !e->seqOn) {
+        e->seqStep = 0;
+        e->seqBeat = 0.0f;
+    }
+    e->seqOn = on;
+    if (!on) return;
+    if (len < 1) len = 1;
+    e->seqBeat += e->sm[DP_SEQ_BPM] / 60.0f * dt;
+    if (e->seqBeat >= beats) {
+        e->seqBeat -= beats;
+        e->seqStep++;
+    }
+    if (e->seqStep >= len) e->seqStep = 0;
 }
 
 static inline void svf_set(Svf *f, float hz, float q, float sr)
@@ -944,6 +1109,47 @@ static inline float rd(const float *b, int size, int w, float d)
 // ---------------------------------------------------------------------------
 // Voice
 
+// One oscillator's block into the left and right buses: gains ramp from the last block's to gl1 / gr1.
+static void osc_render(const Voice *v, Osc *o, float posFrame, float gl1, float gr1, float *dl, float *dr, int n,
+                       float invN)
+{
+    int b = o->bank;
+    int fa = (int)posFrame;
+    if (fa > NF - 2) fa = NF - 2;
+    float fr = posFrame - (float)fa;
+    float ka = v->frameGain[b][fa] * (1.0f - fr), kb = v->frameGain[b][fa + 1] * fr;
+    uint32_t ph = o->phase, inc = o->inc;
+    float gl = o->gPrevL, glStep = (gl1 - gl) * invN;
+    float gr = o->gPrevR, grStep = (gr1 - gr) * invN;
+    const int L = o->level;
+    const int bits = LV_BITS[L], shift = 32 - bits;
+    const int16_t *A = v->bank[b] + fa * FRAME_LEN + LV_OFF[L];
+    const int16_t *B = A + FRAME_LEN;
+    for (int s = 0; s < n; s++) {
+        uint32_t idx = ph >> shift;
+        float f = (float)((ph << bits) >> 9) * (1.0f / 8388608.0f);
+        float a0 = (float)A[idx], b0 = (float)B[idx];
+        float ya = a0 + f * ((float)A[idx + 1] - a0);
+        float yb = b0 + f * ((float)B[idx + 1] - b0);
+        float y = ya * ka + yb * kb;
+        dl[s] += y * gl;
+        dr[s] += y * gr;
+        gl += glStep;
+        gr += grStep;
+        ph += inc;
+    }
+    o->phase = ph;
+    o->gPrevL = gl1;
+    o->gPrevR = gr1;
+}
+
+static Osc *free_ghost(Voice *v)
+{
+    for (int g = 0; g < NGHOST; g++)
+        if (!v->ghost[g].active) return &v->ghost[g];
+    return 0;
+}
+
 static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, float *outL, float *outR)
 {
     const int base = DP_VOICE_BASE + vi * DV_COUNT;
@@ -955,34 +1161,28 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     float bus[NBUS][CTRL];
     memset(bus, 0, sizeof(bus));
 
-    // ---- wavetable bank: fade out, rebuild (drone_idle), fade in ----------
-    int wantWave = (int)E[DV_WAVE];
-    int bs = ST_LOAD(&v->bankState);
-    float wg0 = v->waveGain, wg1 = wg0;
-    if (bs == BANK_READY) {
-        if (wantWave != v->bankWave) {
-            ST_STORE(&v->bankState, BANK_FADING);
-            bs = BANK_FADING;
-        } else {
-            wg1 = wg0 + dt / 0.04f;
-            if (wg1 > 1.0f) wg1 = 1.0f;
+    // ---- wavetable banks: the new wave into the free bank, then the swarm moves over -----
+    {
+        int want = (int)E[DV_WAVE], other = 1 - v->cur;
+        if (want != v->bankWave[v->cur] && ST_LOAD(&v->build) == BUILD_IDLE) {
+            if (v->bankWave[other] == want) {
+                v->cur = other; // built: new notes read it now
+            } else {
+                int users = 0;
+                for (int i = 0; i < NOSC; i++) users += v->osc[i].active && v->osc[i].bank == other;
+                for (int g = 0; g < NGHOST; g++) users += v->ghost[g].active && v->ghost[g].bank == other;
+                if (!users) {
+                    v->bankWave[other] = -1;
+                    v->buildBank = other;
+                    v->buildFrame = 0;
+                    ST_STORE(&v->buildWave, want);
+                    ST_STORE(&v->build, BUILD_ASKED);
+                }
+            }
+        } else if (ST_LOAD(&v->build) == BUILD_ASKED) {
+            ST_STORE(&v->buildWave, want);
         }
     }
-    if (bs == BANK_FADING) {
-        wg1 = wg0 - dt / 0.03f;
-        if (wg1 <= 0.0f) {
-            wg1 = 0.0f;
-            v->buildWave = wantWave;
-            v->buildFrame = 0;
-            ST_STORE(&v->bankState, BANK_BUILD);
-            bs = BANK_BUILD;
-        }
-    } else if (bs == BANK_BUILD) {
-        wg1 = 0.0f;
-        ST_STORE(&v->buildWave, wantWave);
-    }
-    v->waveGain = wg1;
-    int play = bs != BANK_BUILD && v->bankWave >= 0 && (wg0 > 0.0f || wg1 > 0.0f);
 
     // ---- notes ------------------------------------------------------------
     int key = (int)e->eff[DP_KEY];
@@ -991,6 +1191,8 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     int oct = (int)E[DV_OCT];
     int just = e->eff[DP_JUST] > 0.5f;
     int ntones = CHORD_N[chord];
+    int sdeg, soct;
+    seq_now(e, vi, &sdeg, &soct);
     float spread = S[DV_SPREAD], swarm = S[DV_SWARM], fl = S[DV_FLUTTER];
     float detCents = S[DV_DETUNE] * S[DV_DETUNE] * 50.0f;
     float rateMul = 0.25f * D_EXP2(e->sm[DP_SPEED] * 4.0f);
@@ -1003,17 +1205,14 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     for (int t = 0; t < NTONES; t++) {
         int wantActive = t < ntones;
         int semis = 0;
-        if (wantActive) {
-            int d = CHORD_DEG[chord][t];
-            semis = SCALES[scale][d % 7] + 12 * (d / 7);
-        }
+        if (wantActive) semis = degree_semis(scale, sdeg + CHORD_DEG[chord][t]);
         for (int u = 0; u < NUNI; u++) {
             int i = t * NUNI + u;
             Osc *o = &v->osc[i];
             int shift = 0;
             if (wantActive) {
                 float w = W_U[u] + (u == 0 ? W_T[t] : 0.3f * W_T[t]);
-                shift = oct + d_round(spread * w);
+                shift = oct + soct + d_round(spread * w);
                 int midi = 36 + key + semis + 12 * shift;
                 while (midi > 100) {
                     midi -= 12;
@@ -1024,36 +1223,57 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
                     shift++;
                 }
             }
-            int match = o->active && wantActive && o->key == key && o->semis == semis && o->shift == shift;
-            float rate = dt / (0.5f * glide * o->glideRand);
+            float ug = (u == 0) ? 1.0f : 0.85f * clampf(layers - (float)(u - 1), 0.0f, 1.0f);
+            if (u >= e->maxLayers) ug = 0.0f;
+            int ss = shift - oct - soct;
+            float att = ss > 0 ? D_POW(0.7f, (float)ss) : D_POW(0.9f, (float)(-ss));
+            float rate = dt / (0.4f * glide * o->glideRand);
+            int same = o->active && o->key == key && o->semis == semis && o->shift == shift && o->bank == v->cur;
             int assign = 0;
             if (!o->active) {
                 assign = wantActive;
-            } else if (!match) {
+            } else if (!wantActive) { // the chord has fewer notes now: this one fades away
                 o->env -= rate;
+                o->wait = -1.0f;
                 if (o->env <= 0.0f) {
                     o->env = 0.0f;
-                    if (wantActive) assign = 1;
-                    else o->active = 0;
+                    o->active = 0;
                 }
-            } else if (o->env < 1.0f) {
-                o->env += rate;
-                if (o->env > 1.0f) o->env = 1.0f;
+            } else if (!same) {
+                // a new note (or wave): at its own moment, hand the old one to a ghost and come in anew
+                if (o->wait < 0.0f) o->wait = 0.6f * glide * frand(&o->rng);
+                o->wait -= dt;
+                if (o->env < 1.0f) o->env = o->env + rate > 1.0f ? 1.0f : o->env + rate;
+                if (o->wait <= 0.0f) {
+                    Osc *g = o->g0 > 1e-4f && o->env > 0.0f ? free_ghost(v) : 0;
+                    if (g) {
+                        *g = *o; // (its pan factors, phase, table and level go with it)
+                        g->rate = rate;
+                        assign = 1;
+                    } else if (NGHOST == 0 || o->env <= 0.0f || o->g0 <= 1e-4f) {
+                        assign = 1; // (nothing to hand over)
+                    } else {
+                        o->wait = 0.05f; // every ghost busy: try again in a moment
+                    }
+                }
+            } else {
+                o->wait = -1.0f;
+                if (o->env < 1.0f) o->env = o->env + rate > 1.0f ? 1.0f : o->env + rate;
             }
             if (assign) {
                 o->active = 1;
                 o->env = 0.0f;
+                o->wait = -1.0f;
                 o->key = key;
                 o->semis = semis;
                 o->shift = shift;
-                int ss = shift - oct;
-                o->att = ss > 0 ? D_POW(0.7f, (float)ss) : D_POW(0.9f, (float)(-ss));
+                o->bank = v->cur;
                 o->level = -1;
+                o->gPrevL = o->gPrevR = 0.0f;
             }
-            float ug = (u == 0) ? 1.0f : 0.85f * clampf(layers - (float)(u - 1), 0.0f, 1.0f);
-            if (u >= e->maxLayers) ug = 0.0f;
-            float en = o->env * o->env * (3.0f - 2.0f * o->env);
-            float g = o->active ? en * ug * o->att : 0.0f;
+            o->att = att;
+            o->g0 = ug * att;
+            float g = o->active ? smooth3(o->env) * o->g0 : 0.0f;
             gt[i] = g;
             sumsq += g * g;
         }
@@ -1072,14 +1292,16 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float w2 = wander_tick(&o->w2, &o->rng, dt, 0.15f * rateMul);
         float w3 = wander_tick(&o->w3, &o->rng, dt, 0.3f * rateMul);
         float w4 = wander_tick(&o->w4, &o->rng, dt, 0.08f * rateMul);
-        float g1 = gt[i] * v->norm * wg1;
+        float g1 = gt[i] * v->norm;
         // its place in the stereo field, drifting slowly; equal-power (approximated without trig)
         float pan = clampf(stereo * (PAN_U[u] + PAN_T[t] * (u == 0 ? 1.0f : 0.4f) + 0.3f * w4), -1.0f, 1.0f);
         float pw = 0.5f * (1.0f + 0.4142f * (1.0f - pan * pan));
-        float gl1 = g1 * (1.0f - pan) * pw, gr1 = g1 * (1.0f + pan) * pw;
+        o->panL = (1.0f - pan) * pw;
+        o->panR = (1.0f + pan) * pw;
+        float gl1 = g1 * o->panL, gr1 = g1 * o->panR;
         o->dispGain = gt[i];
         o->dispPan = pan;
-        if (!o->active || !play || (g1 < 1e-5f && o->gPrevL + o->gPrevR < 1e-5f)) {
+        if (!o->active || v->bankWave[o->bank] < 0 || (g1 < 1e-5f && o->gPrevL + o->gPrevR < 1e-5f)) {
             o->phase += o->inc * (uint32_t)n;
             o->gPrevL = gl1;
             o->gPrevR = gr1;
@@ -1095,7 +1317,12 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         } else {
             cents = detCents * DET_U[u] * sgn * (1.0f + 0.11f * (float)t) + fl * fl * 22.0f * w1;
         }
-        float rel = just ? JUST[o->semis % 12] * (float)(1 << (o->semis / 12)) : D_EXP2((float)o->semis / 12.0f);
+        int pc = o->semis % 12, po = o->semis / 12;
+        if (pc < 0) {
+            pc += 12;
+            po--;
+        }
+        float rel = just ? JUST[pc] * D_EXP2((float)po) : D_EXP2((float)o->semis / 12.0f);
         float hz = tune * D_EXP2((float)(36 + o->key - 69 + 12 * o->shift) / 12.0f) * rel;
         if (o->level < 0) {
             float maxH = 0.5f * sr / (hz * 1.15f);
@@ -1109,37 +1336,21 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float x = hz * e->invSr;
         if (x > 0.49f) x = 0.49f;
         o->inc = ((uint32_t)(int32_t)(x * 2147483648.0f)) << 1;
-
         float fp = clampf(posBase + fl * 0.22f * w3, 0.0f, 1.0f) * (float)(NF - 1);
-        int fa = (int)fp;
-        if (fa > NF - 2) fa = NF - 2;
-        float fr = fp - (float)fa;
-        float ka = v->frameGain[fa] * (1.0f - fr), kb = v->frameGain[fa + 1] * fr;
-
-        float *dl = bus[0], *dr = bus[1];
-        uint32_t ph = o->phase, inc = o->inc;
-        float gl = o->gPrevL, glStep = (gl1 - gl) * invN;
-        float gr = o->gPrevR, grStep = (gr1 - gr) * invN;
-        const int L = o->level;
-        const int bits = LV_BITS[L], shift = 32 - bits;
-        const int16_t *A = v->bank + fa * FRAME_LEN + LV_OFF[L];
-        const int16_t *B = A + FRAME_LEN;
-        for (int s = 0; s < n; s++) {
-            uint32_t idx = ph >> shift;
-            float f = (float)((ph << bits) >> 9) * (1.0f / 8388608.0f);
-            float a0 = (float)A[idx], b0 = (float)B[idx];
-            float ya = a0 + f * ((float)A[idx + 1] - a0);
-            float yb = b0 + f * ((float)B[idx + 1] - b0);
-            float y = ya * ka + yb * kb;
-            dl[s] += y * gl;
-            dr[s] += y * gr;
-            gl += glStep;
-            gr += grStep;
-            ph += inc;
+        osc_render(v, o, fp, gl1, gr1, bus[0], bus[1], n, invN);
+    }
+    // ghosts: the old notes and waves, fading out where they were
+    float fpg = clampf(posBase, 0.0f, 1.0f) * (float)(NF - 1);
+    for (int gi = 0; gi < NGHOST; gi++) {
+        Osc *g = &v->ghost[gi];
+        if (!g->active) continue;
+        g->env -= g->rate;
+        if (g->env <= 0.0f) {
+            g->env = 0.0f;
+            g->active = 0;
         }
-        o->phase = ph;
-        o->gPrevL = gl1;
-        o->gPrevR = gr1;
+        float a = g->g0 * smooth3(g->env) * v->norm;
+        osc_render(v, g, fpg, a * g->panL, a * g->panR, bus[0], bus[1], n, invN);
     }
 
     // ---- vowel bank -------------------------------------------------------
@@ -1155,7 +1366,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     v->vowelMix = vm1;
     {
         int a = (int)E[DV_VOWEL1], b = (int)E[DV_VOWEL2];
-        float c = v->vInit ? clampf(dt / 0.07f, 0.0f, 1.0f) : 1.0f;
+        float c = v->vInit ? clampf(dt / e->vowelTime, 0.0f, 1.0f) : 1.0f;
         v->vInit = 1;
         for (int f = 0; f < NFORM; f++) {
             v->vLogF[0][f] += (D_LOG(VOW_F[a][f]) - v->vLogF[0][f]) * c;
@@ -1398,6 +1609,31 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
 }
 
 // ---------------------------------------------------------------------------
+// Migration
+
+int drone_migrate(const float *in, int n, float *out, int mods)
+{
+    float dv[DP_COUNT], dm[NLFO * DP_COUNT];
+    if (n == DP_COUNT) {
+        memcpy(out, in, sizeof(float) * DP_COUNT);
+        return 1;
+    }
+    if (n != DRONE_COUNT_V1 && n != DRONE_COUNT_V2) return 0;
+    // v1: 16 globals (DP_KEY..DP_POWER), then two voices of 19 (DV_CHORD..DV_LOWS);
+    // v2: 17 globals (+DP_SHIMMER), two voices of 20 (+DV_STEREO);
+    // since then the LFOs 2 and 3, the sequencer and DV_FOLLOW came, each after the last of its kind
+    int ng = n == DRONE_COUNT_V1 ? 16 : 17, nv = n == DRONE_COUNT_V1 ? 19 : 20;
+    drone_preset_get(0, dv, dm);
+    for (int i = 0; i < DP_COUNT; i++) out[i] = mods ? 0.0f : dv[i];
+    for (int i = 0; i < ng; i++) out[i] = in[i];
+    for (int v = 0; v < 2; v++)
+        for (int d = 0; d < nv; d++) out[DP_VOICE_BASE + v * DV_COUNT + d] = in[ng + v * nv + d];
+    // v1's voice size ran the other way (up: formants higher); now up is a bigger voice
+    if (n == DRONE_COUNT_V1) out[DP_VOICE_SIZE] = mods ? -out[DP_VOICE_SIZE] : 1.0f - out[DP_VOICE_SIZE];
+    return 1;
+}
+
+// ---------------------------------------------------------------------------
 // Render
 
 void drone_render(DroneEngine *e, float *left, float *right, int frames)
@@ -1420,6 +1656,7 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
 
         lfo_tick(e, dt);
         params_tick(e, dt);
+        seq_tick(e, dt);
 
         float ml[CTRL], mr[CTRL], wl[CTRL], wr[CTRL];
         memset(ml, 0, sizeof(ml));

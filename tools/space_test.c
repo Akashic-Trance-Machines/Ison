@@ -27,12 +27,12 @@ static void stats(const char *name, const float *l, const float *r, int from, in
 
 static DroneEngine *make(int preset, float stereo, float width, float reverb, float shimmer, float decay)
 {
-    float v[DP_COUNT], m[DP_COUNT];
+    float v[DP_COUNT], m[DRONE_NUM_LFOS * DP_COUNT];
     DroneEngine *e = drone_create(48000);
     drone_preset_get(preset, v, m);
     for (int i = 0; i < DP_COUNT; i++) {
         drone_set_param(e, i, v[i]);
-        drone_set_mod(e, i, m[i]);
+        for (int l = 0; l < DRONE_NUM_LFOS; l++) drone_set_lfo_mod(e, l, i, m[l * DP_COUNT + i]);
     }
     for (int k = 0; k < 2; k++) {
         drone_set_param(e, VP(k, DV_STEREO), stereo);
