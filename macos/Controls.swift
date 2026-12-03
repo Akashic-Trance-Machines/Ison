@@ -39,12 +39,13 @@ struct Knob: View {
         VStack(spacing: 1) {
             KnobFace(norm: norm, mods: mods, tint: tint, assign: m.lfoAssign ? m.selectedLfo : -1, size: size,
                      targeted: st.targeted)
-                .frame(width: size + 18, height: size + 18)
+                .frame(width: size + 30, height: size + 30) // room for all three LFO rings (LFO 3's is outermost)
                 .overlay {
                     if mods.contains(where: { $0 != 0 }) && (0..<PID.lfos).contains(where: { m.values[PID.lfo($0, 2)] > 0 }) {
                         KnobModDot(id: id, size: size)
                     }
                 }
+                .padding(-6) // (the rings may reach past the knob's place in the row; it keeps its old footprint)
                 .contentShape(Circle())
                 .gesture(
                     DragGesture(minimumDistance: 1)
