@@ -367,10 +367,19 @@ struct Meter: View {
 
 // MARK: - Breathing: each singer of Choir B, a row; the last seconds scrolling
 
+/// Each singer's (oscillator slot's) breath over the last seconds, kept per slot: a chord change only shows or
+/// hides rows, it never starts the picture again.
 final class BreathHistory {
     static let length = 240
-    var rows: [[Float]] = []
+    var rows: [[Float]] = Array(repeating: [], count: PID.oscs)
     var last = Date.distantPast
+
+    func record(_ breath: [Float], _ gain: [Float]) {
+        for k in 0..<PID.oscs {
+            rows[k].append(gain[k] > 0.01 ? breath[k] : .nan) // (not singing now: nothing drawn)
+            if rows[k].count > Self.length { rows[k].removeFirst(rows[k].count - Self.length) }
+        }
+    }
 }
 
 struct BreathView: View {
@@ -386,25 +395,21 @@ struct BreathView: View {
                 var br = [Float](repeating: 0, count: PID.oscs), mid = br, gain = br, cents = br
                 drone_get_osc_breath(m.dsp, 1, &br)
                 _ = drone_get_osc_state(m.dsp, 1, &mid, &gain, &cents)
-                let singers = (0..<PID.oscs).filter { gain[$0] > 0.01 }
                 if Date().timeIntervalSince(h.last) > 0.08 { // a column every 80 ms
                     h.last = Date()
-                    if h.rows.count != singers.count { h.rows = Array(repeating: [], count: singers.count) }
-                    for (r, k) in singers.enumerated() {
-                        h.rows[r].append(br[k])
-                        if h.rows[r].count > BreathHistory.length { h.rows[r].removeFirst() }
-                    }
+                    h.record(br, gain)
                 }
-                let shown = min(h.rows.count, 24)
-                guard shown > 0 else {
+                // the singers singing now, each on its own row, in a fixed order
+                let singers = Array((0..<PID.oscs).filter { gain[$0] > 0.01 }.prefix(24))
+                guard !singers.isEmpty else {
                     ctx.draw(Text("CHOIR B IS SILENT").font(Theme.label(11, .heavy)).foregroundColor(Theme.dim),
                              at: CGPoint(x: size.width / 2, y: size.height / 2))
                     return
                 }
-                let rowH = (size.height - 8) / CGFloat(shown), cw = (size.width - 12) / CGFloat(BreathHistory.length)
-                for r in 0..<shown {
-                    let y = 4 + CGFloat(r) * rowH, row = h.rows[r]
-                    for (i, v) in row.enumerated() {
+                let rowH = (size.height - 8) / CGFloat(singers.count), cw = (size.width - 12) / CGFloat(BreathHistory.length)
+                for (r, k) in singers.enumerated() {
+                    let y = 4 + CGFloat(r) * rowH, row = h.rows[k]
+                    for (i, v) in row.enumerated() where !v.isNaN {
                         let x = 6 + CGFloat(BreathHistory.length - row.count + i) * cw
                         if v < 0 {
                             ctx.fill(Path(CGRect(x: x, y: y + rowH - 2, width: cw + 0.5, height: 2)), with: .color(Theme.p.fx.opacity(0.7)))
@@ -415,8 +420,7 @@ struct BreathView: View {
                         }
                     }
                 }
-                let depth = m.values[PID.breathe]
-                if depth <= 0 {
+                if m.values[PID.breathe] <= 0 {
                     ctx.draw(Text("BREATHE IS OFF  ·  TURN IT UP IN CHOIR B").font(Theme.label(11, .heavy)).foregroundColor(Theme.text),
                              at: CGPoint(x: size.width / 2, y: size.height / 2))
                 }

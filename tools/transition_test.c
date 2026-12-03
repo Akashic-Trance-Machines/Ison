@@ -182,6 +182,39 @@ int main(void)
         drone_destroy(e);
     }
 
+    printf("breathing through chord changes: each singer's breath goes on (BREATHE 1, the sequencer stepping every 2 s)\n");
+    {
+        e = make(1);
+        int nosc = drone_osc_per_voice();
+        float br[256], before[256], bump = 0;
+        drone_set_param(e, DP_BREATHE, 1);
+        drone_set_param(e, VP(1, DV_CHORD), 4);
+        drone_set_param(e, VP(1, DV_FOLLOW), 1);
+        drone_set_param(e, DP_SEQ_BPM, 120);
+        drone_set_param(e, DP_SEQ_BEATS, 4);
+        drone_set_param(e, DP_SEQ_ON, 1);
+        for (int i = 0; i < 60; i++) win_rms(e);
+        int jumps = 0, samples = 0;
+        drone_get_osc_breath(e, 1, before);
+        for (int i = 0; i < 300; i++) { // 30 s, 15 chord changes
+            win_rms(e);
+            drone_get_osc_breath(e, 1, br);
+            for (int k = 0; k < nosc; k++) {
+                // a breath goes on smoothly: from one 100 ms look to the next it moves a little, never back to the start
+                float a = before[k] < 0 ? 0 : before[k], b = br[k] < 0 ? 0 : br[k];
+                float d = fabsf(a - b);
+                if (d > bump) bump = d;
+                if (d > 0.9f) jumps++;
+                samples++;
+                before[k] = br[k];
+            }
+        }
+        int ok = jumps == 0;
+        printf("  %d looks, %d jumps of the whole breath, largest step %.2f  %s\n", samples, jumps, bump, ok ? "ok" : "FAIL");
+        fails += !ok;
+        drone_destroy(e);
+    }
+
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }

@@ -1275,6 +1275,9 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
                     o->env = 0.0f;
                     o->active = 0;
                 }
+            } else if (!same && v->choir && o->bst == 2 && e->sm[DP_BREATHE] >= 0.9f) {
+                // breathing in, silent: the new note at once, sung when the singer comes in again
+                assign = 1;
             } else if (!same) {
                 // a new note (or wave): at its own moment, hand the old one to a ghost and come in anew
                 if (o->wait < 0.0f) o->wait = 0.6f * glide * frand(&o->rng);
@@ -1297,8 +1300,9 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
                 if (o->env < 1.0f) o->env = o->env + rate > 1.0f ? 1.0f : o->env + rate;
             }
             if (assign) {
+                int keep = o->active && v->choir && o->bst == 2 && e->sm[DP_BREATHE] >= 0.9f; // (silent: the breath brings it in)
                 o->active = 1;
-                o->env = 0.0f;
+                o->env = keep ? 1.0f : 0.0f;
                 o->wait = -1.0f;
                 o->key = key;
                 o->semis = semis;
@@ -1450,7 +1454,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             g->env = 0.0f;
             g->active = 0;
         }
-        float a = g->g0 * smooth3(g->env) * v->norm;
+        float a = g->g0 * smooth3(g->env) * v->norm * (v->choir ? g->bmul : 1.0f); // (the breath it had)
         osc_render(v, g, fpg, a * g->panL, a * g->panR, bus[0], bus[1], n, invN);
     }
 
