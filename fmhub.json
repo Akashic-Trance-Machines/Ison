@@ -1,6 +1,5 @@
 {
   "what": "A two-voice drone to sing or play over: a slow swarm of detuned wavetable oscillators and a vowel choir whose singers breathe, each on their own. Ten scales with Hijaz and Bhairav, a chord sequencer, three LFOs and shimmer reverb. Also a Mac app and AU, VST3 and CLAP plugins.",
-  "displayname": "Ison",
   "author": "Akashic Trance Machines",
   "kinds": [
     "synth"
