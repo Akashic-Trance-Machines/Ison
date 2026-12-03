@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Fixed layout (about 1060 x 720 pt) so the window fits a 15" laptop screen.
 enum Layout {
-    static let side: CGFloat = 322
+    static let side: CGFloat = 340
     static let center: CGFloat = 360
     static let gap: CGFloat = 18
     static var total: CGFloat { side * 2 + center + gap * 2 }
@@ -173,15 +173,16 @@ struct VowelPod: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        Pod(padding: 10, spacing: 10) {
+        Pod(padding: 10, spacing: 8) {
             VStack(spacing: 4) {
                 PillToggle(id: VB.vowelOn, on: "ON", off: "OFF", tint: Theme.b)
                 Text("VOWEL").font(.system(size: 7, weight: .heavy)).foregroundColor(Theme.dim)
             }
-            Knob(id: VB.vowel1, label: "VOWEL 1", size: 38, tint: Theme.b) { Names.idx(Names.vowels, $0) }
+            Knob(id: VB.vowel1, label: "VOWEL 1", size: 34, tint: Theme.b) { Names.idx(Names.vowels, $0) }
             Knob(id: VB.vmix, label: "MIX", size: 30, tint: Theme.b)
             Knob(id: VB.vres, label: "RES", size: 30, tint: Theme.b)
-            Knob(id: VB.vowel2, label: "VOWEL 2", size: 38, tint: Theme.b) { Names.idx(Names.vowels, $0) }
+            Knob(id: PID.voiceSize, label: "SIZE", size: 30, tint: Theme.b, format: Names.size)
+            Knob(id: VB.vowel2, label: "VOWEL 2", size: 34, tint: Theme.b) { Names.idx(Names.vowels, $0) }
         }
         .opacity(m.values[VB.vowelOn] > 0.5 ? 1 : 0.6)
     }

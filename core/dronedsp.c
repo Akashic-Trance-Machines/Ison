@@ -536,6 +536,8 @@ int drone_migrate(const float *in, int n, float *out, int mods)
     for (int i = 0; i < 16; i++) out[i] = in[i];
     for (int v = 0; v < 2; v++)
         for (int d = 0; d < 19; d++) out[DP_VOICE_BASE + v * DV_COUNT + d] = in[16 + v * 19 + d];
+    // v1's voice size ran the other way (up: formants higher); now up is a bigger voice
+    out[DP_VOICE_SIZE] = mods ? -out[DP_VOICE_SIZE] : 1.0f - out[DP_VOICE_SIZE];
     return 1;
 }
 
@@ -1165,7 +1167,8 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         }
     }
     float mix = S[DV_VMIX];
-    float size = D_EXP2((e->sm[DP_VOICE_SIZE] - 0.5f) * 0.9f);
+    // SIZE up: a bigger voice, its formants lower (0.5 neutral, 0..1 = x1.37..x0.73)
+    float size = D_EXP2((0.5f - e->sm[DP_VOICE_SIZE]) * 0.9f);
     float bwScale = 2.2f * D_EXP2(-S[DV_VRES] * 3.8f);
     if (vm0 > 0.0f || vm1 > 0.0f) {
         float breath = e->sm[DP_BREATH] * 0.05f * v->act;

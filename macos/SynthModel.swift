@@ -80,6 +80,11 @@ enum Names {
 
     static func lpfHz(_ x: Float) -> String { hz(30 * powf(2, x * 9.4)) }
     static func lowsHz(_ x: Float) -> String { hz(20 * powf(25, x)) + " Hz" }
+    /// Voice size: how much bigger (+) or smaller (-) the singers are than neutral.
+    static func size(_ x: Float) -> String {
+        let p = Int(((powf(2, (x - 0.5) * 0.9) - 1) * 100).rounded())
+        return p > 0 ? "+\(p)%" : "\(p)%"
+    }
     static func lfoRate(_ x: Float) -> String {
         let f = 0.02 * powf(2, x * 9)
         return f < 1 ? String(format: "%.1f s", 1 / f) : String(format: "%.1f Hz", f)
@@ -227,6 +232,7 @@ final class SynthModel: ObservableObject {
         store.set(values.map(Double.init), forKey: "values")
         store.set(mods.map(Double.init), forKey: "mods")
         store.set(presetName, forKey: "preset")
+        store.set(true, forKey: "sizeUpIsBigger")
     }
 
     private func restore() -> Bool {
@@ -239,6 +245,12 @@ final class SynthModel: ObservableObject {
         guard drone_migrate(inV, Int32(inV.count), &p.values, 0) == 1,
               drone_migrate(inM, Int32(inM.count), &p.mods, 1) == 1
         else { return false }
+        // saved in this layout before SIZE was turned round (up is now a bigger voice): flip it once
+        // (a 54-value set is flipped by drone_migrate)
+        if inV.count == PID.count && !store.bool(forKey: "sizeUpIsBigger") {
+            p.values[PID.voiceSize] = 1 - p.values[PID.voiceSize]
+            p.mods[PID.voiceSize] = -p.mods[PID.voiceSize]
+        }
         load(p, name: store.string(forKey: "preset") ?? "Init")
         return true
     }

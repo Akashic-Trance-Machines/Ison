@@ -45,9 +45,6 @@ struct SettingsView: View {
                     Text("VOICE B · VOWEL").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
                     row("Lows bypass", VB.lows, Names.lowsHz(m.values[VB.lows]),
                         hint: "Everything below this frequency skips the vowel filter, so the fundamental stays big.")
-                    row("Voice size", PID.voiceSize,
-                        String(format: "%+.0f%%", (pow(2, (m.values[PID.voiceSize] - 0.5) * 0.9) - 1) * 100),
-                        hint: "Shifts all formants: small = child, large = bass monk.")
                     row("Breath", PID.breath, Names.pct(m.values[PID.breath]),
                         hint: "Adds a whisper of noise shaped by the vowel.")
 
