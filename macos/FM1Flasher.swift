@@ -339,9 +339,14 @@ final class FM1Flasher: ObservableObject {
 }
 
 /// `Ison --probe-fm1`: asks the connected FM-1 who it is through the installer (nothing is written), prints it, quits.
-public func isonProbeFM1() {
+/// `Ison --install-fm1 [PACKAGE.fwsc]`: installs the package (default: the one in the app), as Settings does.
+public func isonProbeFM1(install: String? = nil) {
     let f = FM1Flasher()
-    f.verbose = true
+    f.verbose = install == nil
+    var last = ""
+    var steps: AnyObject?
+    steps = f.$status.sink { s in if s != last { last = s; print("  \(s)  \(Int(f.progress * 100))%") } } as AnyObject
+    _ = steps
     var watch: AnyObject?
     watch = f.$phase.sink { p in
         switch p {
@@ -351,6 +356,14 @@ public func isonProbeFM1() {
         }
     } as AnyObject
     _ = watch
-    f.probe()
+    if let install {
+        guard let url = install.isEmpty ? FM1Flasher.bundled?.url : URL(fileURLWithPath: install) else {
+            print("no package"); exit(1)
+        }
+        print("installing \(url.lastPathComponent)")
+        f.install(url)
+    } else {
+        f.probe()
+    }
     RunLoop.main.run()
 }

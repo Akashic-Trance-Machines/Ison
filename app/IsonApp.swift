@@ -18,7 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct IsonApp: App {
     init() {
-        if CommandLine.arguments.contains("--probe-fm1") { isonProbeFM1() }
+        let args = CommandLine.arguments
+        if args.contains("--probe-fm1") { isonProbeFM1() }
+        if let i = args.firstIndex(of: "--install-fm1") {
+            isonProbeFM1(install: i + 1 < args.count && !args[i + 1].hasPrefix("-") ? args[i + 1] : "")
+        }
     }
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate

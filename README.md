@@ -4,7 +4,7 @@
 
 **Site, manual and the FM-1 version in the browser: <https://akashic-trance-machines.github.io/Ison/>**
 
-The *ison* is the note the choir holds under Byzantine chant. Ison started from page 3 of `Drone synth.pdf` and the "recreating monks" sound of ubdsp's Vowel Blender.
+The *ison* is the note the choir holds under Byzantine chant. Ison started from a page of drone synth design notes and the "recreating monks" sound of ubdsp's Vowel Blender.
 
 - **Voice A ("continuous swarm")**: up to 30 band-limited wavetable oscillators (5 chord tones × 6 swarm layers). Then a 24 dB low-pass filter, drive, volume and chorus.
 - **Voice B ("choir")**: the same oscillators. Each singer has its own vibrato and pitch drift. The voice runs through three "singers", each with a bank of 5 formant filters, and morphs between two vowels. A lows bypass, a low-pass filter, drive, volume and chorus follow.
