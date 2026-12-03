@@ -44,8 +44,9 @@ struct WavetableView: View {
     let voice: Int
 
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 drawGrid(&ctx, size)
                 let ids = voice == 0 ? VA : VB
                 let tint = Theme.voice(voice)
@@ -91,8 +92,9 @@ struct VowelView: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 drawGrid(&ctx, size)
                 let on = m.effective(VB.vowelOn) > 0.5
                 var hz = [Float](repeating: 0, count: 5), amp = hz, q = hz
@@ -174,8 +176,9 @@ struct SpaceView: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 drawGrid(&ctx, size, cols: 4, rows: 4)
                 // the reverb's tail over 20 s, as wide as the decay
                 let decay = 2 * powf(20, m.values[PID.revDecay]), rv = m.values[PID.reverb]
@@ -223,8 +226,9 @@ struct KeyView: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 drawGrid(&ctx, size)
                 let key = m.effective(PID.key), scale = m.effective(PID.scale)
                 ctx.draw(Text(Names.idx(Names.notes, key) + "  " + Names.idx(Names.scales, scale).uppercased())
@@ -280,8 +284,9 @@ struct LFOGraph: View {
     let lfo: Int
 
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 drawGrid(&ctx, size, cols: 8, rows: 4)
                 let phase = drone_get_lfo_phase_n(m.dsp, Int32(lfo)), value = drone_get_lfo_n(m.dsp, Int32(lfo))
                 let depth = max(m.values[PID.lfo(lfo, 2)], 0.04)
@@ -343,8 +348,9 @@ struct LFOLamp: View {
 struct Meter: View {
     @EnvironmentObject var m: SynthModel
     var body: some View {
-        Live { _ in
+        Live { date in
             Canvas { ctx, size in
+                _ = date // (uses the tick: SwiftUI draws it again each one)
                 let peak = drone_get_peak(m.dsp)
                 m.meter = max(peak, m.meter * 0.88)
                 let db = 20 * log10(max(m.meter, 1e-5))

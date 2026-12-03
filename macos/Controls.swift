@@ -311,6 +311,7 @@ struct Module<Header: View, Fields: View, Display: View, Deck: View>: View {
     let title: String
     var accent: Color = Theme.text
     var width: CGFloat
+    var height: CGFloat = Layout.upperHeight
     var displayHeight: CGFloat = 120
     @ViewBuilder var header: Header
     @ViewBuilder var fields: Fields
@@ -329,8 +330,8 @@ struct Module<Header: View, Fields: View, Display: View, Deck: View>: View {
             .background(Theme.p.header)
             HStack(spacing: 6) { fields }
                 .padding(.horizontal, 6)
-                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 28)
                 .background(Theme.p.module)
             display
                 .frame(height: displayHeight)
@@ -339,10 +340,10 @@ struct Module<Header: View, Fields: View, Display: View, Deck: View>: View {
                 .clipped()
             VStack(spacing: 4) { deck }
                 .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.p.deck)
         }
-        .frame(width: width)
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(.black.opacity(0.35)))
     }

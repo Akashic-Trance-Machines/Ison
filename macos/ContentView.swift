@@ -7,6 +7,7 @@ enum Layout {
     static let gap: CGFloat = 10
     static var total: CGFloat { module * 4 + gap * 3 }
     static let upperHeight: CGFloat = 330
+    static let lowerHeight: CGFloat = 250
 }
 
 struct ContentView: View {
@@ -24,7 +25,7 @@ struct ContentView: View {
             }
             .frame(width: Layout.total, height: Layout.upperHeight, alignment: .top)
             HStack(alignment: .top, spacing: Layout.gap) {
-                ModulatorsModule().frame(width: 690)
+                ModulatorsModule().frame(width: 690, height: Layout.lowerHeight)
                 KeyModule()
             }
         }
@@ -345,7 +346,7 @@ struct ModulatorsModule: View {
                 .frame(maxHeight: .infinity)
                 .background(Theme.p.deck)
             }
-            .frame(height: 196)
+            .frame(maxHeight: .infinity)
 
             Text("Drag an LFO's dot onto a knob, or ⌥-drag a knob, to route it.  Right-click a knob to remove a route.  The MATRIX tab lists them all.")
                 .font(Theme.label(10, .medium)).foregroundColor(Theme.dim)
@@ -362,7 +363,7 @@ struct KeyModule: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        Module(title: "KEY · CHORDS", accent: Theme.p.key, width: 450, displayHeight: 112) {
+        Module(title: "KEY · CHORDS", accent: Theme.p.key, width: 450, height: Layout.lowerHeight, displayHeight: 112) {
             LED(id: PID.just, tint: Theme.p.seq, label: "JUST")
                 .help("Just intonation (off: equal temperament)")
         } fields: {
@@ -496,8 +497,9 @@ struct MatrixRow: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .frame(width: 250)
 
-            Live { _ in
+            Live { date in
                 Canvas { ctx, size in
+                    _ = date // (uses the tick: SwiftUI draws it again each one)
                     let (lo, hi) = m.range(route.param)
                     let base = CGFloat((m.values[route.param] - lo) / (hi - lo))
                     let eff = CGFloat((m.effective(route.param) - lo) / (hi - lo))

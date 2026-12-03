@@ -270,9 +270,14 @@ final class SynthModel: ObservableObject {
     func setMod(_ lfo: Int, _ id: Int, _ a: Float) {
         var x = min(max(a, -1), 1)
         if abs(x) < 0.02 { x = 0 }
+        let key = lfo * 10000 + id
+        if x != 0 { if !routeOrder.contains(key) { routeOrder.append(key) } } else { routeOrder.removeAll { $0 == key } }
         if mods[lfo * PID.count + id] != x { mods[lfo * PID.count + id] = x }
         drone_set_lfo_mod(dsp, Int32(lfo), Int32(id), x)
     }
+
+    /// The matrix's rows in the order they were made: a route keeps its row when its LFO or destination changes.
+    private var routeOrder: [Int] = []
 
     func toggle(_ id: Int) { set(id, values[id] > 0.5 ? 0 : 1) }
 
@@ -290,15 +295,15 @@ final class SynthModel: ObservableObject {
         for l in 0..<PID.lfos { for i in 0..<PID.count where mod(l, i) != 0 { setMod(l, i, 0) } }
     }
 
-    /// Every route with an amount, LFO by LFO.
+    /// Every route with an amount, in the order the rows were made (a preset's own routes LFO by LFO).
     var routes: [Route] {
-        var r: [Route] = []
+        var all: [Int] = []
         for l in 0..<PID.lfos {
-            for i in 0..<PID.count where mods[l * PID.count + i] != 0 {
-                r.append(Route(lfo: l, param: i, amount: mods[l * PID.count + i]))
-            }
+            for i in 0..<PID.count where mods[l * PID.count + i] != 0 { all.append(l * 10000 + i) }
         }
-        return r
+        routeOrder.removeAll { !all.contains($0) }
+        for k in all where !routeOrder.contains(k) { routeOrder.append(k) }
+        return routeOrder.map { Route(lfo: $0 / 10000, param: $0 % 10000, amount: mods[($0 / 10000) * PID.count + $0 % 10000]) }
     }
 
     /// A new route from the selected LFO to the first destination it does not move yet.
@@ -310,8 +315,13 @@ final class SynthModel: ObservableObject {
     func moveRoute(_ r: Route, lfo: Int? = nil, param: Int? = nil) {
         let nl = lfo ?? r.lfo, np = param ?? r.param
         if nl == r.lfo && np == r.param { return }
+        let row = routeOrder.firstIndex(of: r.id)
         setMod(r.lfo, r.param, 0)
         setMod(nl, np, r.amount)
+        if let row { // the same row as before
+            routeOrder.removeAll { $0 == nl * 10000 + np }
+            routeOrder.insert(nl * 10000 + np, at: min(row, routeOrder.count))
+        }
     }
 
     // MARK: patches
