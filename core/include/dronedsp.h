@@ -168,6 +168,10 @@ int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gai
 void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan);
 // Per-oscillator breath of a voice: how much of it sings now, 0..1, or -1 while it breathes in.
 void drone_get_osc_breath(const DroneEngine *e, int voice, float *out);
+// The oscillator slots the voice's chord type and SWARM / CHOIR setting can sing on (their set values, not the LFO's):
+// a fixed set of rows for a picture of the breaths, the same through chord changes. Fills slots (at most
+// DRONE_OSC_PER_VOICE), layer by layer; returns their count.
+int drone_breath_slots(const DroneEngine *e, int voice, int *slots);
 // Oscillators per voice (5 chord tones x DRONE_MAX_LAYERS): the length of the per-oscillator arrays.
 int drone_osc_per_voice(void);
 // Current formants of a voice (left singer).

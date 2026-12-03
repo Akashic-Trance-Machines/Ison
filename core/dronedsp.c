@@ -330,6 +330,7 @@ typedef struct {
     float norm, act;
     // vowel
     float vLogF[2][NFORM], vDb[2][NFORM], vLogBw[2][NFORM];
+    float wLogF[2][NFORM], wDb[2][NFORM], wLogBw[2][NFORM]; // (the first of the two smoothing stages)
     int vInit;
     Svf form[NBUS][NFORM];
     float bodyLp[NBUS][2], bodyCoef;
@@ -934,7 +935,7 @@ void drone_morph(DroneEngine *e, const float *values, const float *mods, float s
             if (e->modRate[l][id] == 0.0f) e->mod[l][id] = m;
         }
     }
-    e->vowelTime = seconds * 0.8f;   // the vowels glide too
+    e->vowelTime = (seconds * 0.2f > 0.07f ? seconds * 0.2f : 0.07f); // the vowels glide too
     e->vowelTimeLeft = seconds;
 }
 
@@ -968,6 +969,21 @@ void drone_get_osc_breath(const DroneEngine *e, int voice, float *out)
 {
     const Voice *v = &e->voice[voice & 1];
     for (int i = 0; i < NOSC; i++) out[i] = v->osc[i].bst == 2 ? -1.0f : v->osc[i].bshow;
+}
+
+int drone_breath_slots(const DroneEngine *e, int voice, int *slots)
+{
+    // the set values (not the LFO's): the rows change only when the chord type or CHOIR / SWARM is turned
+    const float *P = e->p + DP_VOICE_BASE + (voice & 1) * DV_COUNT;
+    int chord = (int)P[DV_CHORD], n = 0;
+    if (chord < 0) chord = 0;
+    if (chord >= DRONE_NUM_CHORDS) chord = DRONE_NUM_CHORDS - 1;
+    float layers = P[DV_SWARM] * (float)(e->maxLayers - 1);
+    int nu = 1; // layer u sings once layers > u - 1
+    while (nu < e->maxLayers && layers > (float)(nu - 1) + 1e-4f) nu++;
+    for (int u = 0; u < nu; u++)
+        for (int t = 0; t < CHORD_N[chord]; t++) slots[n++] = t * NUNI + u;
+    return n;
 }
 
 void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan)
@@ -1067,8 +1083,12 @@ static void params_tick(DroneEngine *e, float dt)
     float lv[NLFO];
     for (int l = 0; l < NLFO; l++) lv[l] = e->lfoVal[l] * e->p[LFO_IDS[l][2]];
     if (e->vowelTimeLeft > 0.0f) {
-        e->vowelTimeLeft -= dt;
-        if (e->vowelTimeLeft <= 0.0f) e->vowelTime = 0.07f;
+        e->vowelTimeLeft -= dt; // a morph's own time
+    } else {
+        // a vowel chosen moves there over the glide time, as a chord does (two stages of a fifth of it each:
+        // 96% of the way by the end)
+        float g = e->p[DP_GLIDE] * 0.2f;
+        e->vowelTime = g > 0.07f ? g : 0.07f;
     }
     for (int id = 0; id < DP_COUNT; id++) {
         float lo, hi;
@@ -1461,11 +1481,12 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     // ---- vowel bank -------------------------------------------------------
     float vmTarget = E[DV_VOWEL_ON] > 0.5f ? 1.0f : 0.0f;
     float vm0 = v->vowelMix, vm1 = vm0;
+    float vmTime = e->vowelTime * 5.0f > 0.2f ? e->vowelTime * 5.0f : 0.2f; // the vowel filter in or out: the glide too
     if (vm1 < vmTarget) {
-        vm1 += dt / 0.2f;
+        vm1 += dt / vmTime;
         if (vm1 > 1.0f) vm1 = 1.0f;
     } else if (vm1 > vmTarget) {
-        vm1 -= dt / 0.2f;
+        vm1 -= dt / vmTime;
         if (vm1 < 0.0f) vm1 = 0.0f;
     }
     v->vowelMix = vm1;
@@ -1473,13 +1494,19 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         int a = (int)E[DV_VOWEL1], b = (int)E[DV_VOWEL2];
         float c = v->vInit ? clampf(dt / e->vowelTime, 0.0f, 1.0f) : 1.0f;
         v->vInit = 1;
+        // two stages: a new vowel sets off slowly, moves, and settles (an S over the glide time)
         for (int f = 0; f < NFORM; f++) {
-            v->vLogF[0][f] += (D_LOG(VOW_F[a][f]) - v->vLogF[0][f]) * c;
-            v->vLogF[1][f] += (D_LOG(VOW_F[b][f]) - v->vLogF[1][f]) * c;
-            v->vDb[0][f] += (VOW_DB[a][f] - v->vDb[0][f]) * c;
-            v->vDb[1][f] += (VOW_DB[b][f] - v->vDb[1][f]) * c;
-            v->vLogBw[0][f] += (D_LOG(VOW_BW[a][f]) - v->vLogBw[0][f]) * c;
-            v->vLogBw[1][f] += (D_LOG(VOW_BW[b][f]) - v->vLogBw[1][f]) * c;
+            v->wLogF[0][f] += (D_LOG(VOW_F[a][f]) - v->wLogF[0][f]) * c;
+            v->wLogF[1][f] += (D_LOG(VOW_F[b][f]) - v->wLogF[1][f]) * c;
+            v->wDb[0][f] += (VOW_DB[a][f] - v->wDb[0][f]) * c;
+            v->wDb[1][f] += (VOW_DB[b][f] - v->wDb[1][f]) * c;
+            v->wLogBw[0][f] += (D_LOG(VOW_BW[a][f]) - v->wLogBw[0][f]) * c;
+            v->wLogBw[1][f] += (D_LOG(VOW_BW[b][f]) - v->wLogBw[1][f]) * c;
+            for (int k = 0; k < 2; k++) {
+                v->vLogF[k][f] += (v->wLogF[k][f] - v->vLogF[k][f]) * c;
+                v->vDb[k][f] += (v->wDb[k][f] - v->vDb[k][f]) * c;
+                v->vLogBw[k][f] += (v->wLogBw[k][f] - v->vLogBw[k][f]) * c;
+            }
         }
     }
     float mix = S[DV_VMIX];

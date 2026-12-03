@@ -72,6 +72,10 @@ struct TopBar: View {
             PresetField()
             Spacer(minLength: 0)
             if let err = m.audioError { Text(err).font(.system(size: 10)).foregroundColor(.red) }
+            if !m.link.message.isEmpty && m.link.state != .none {
+                Text(m.link.message).font(Theme.label(10, .semibold)).foregroundColor(Theme.dim).lineLimit(1)
+            }
+            FM1Badge()
 
             Button { m.dark.toggle() } label: {
                 Image(systemName: m.dark ? "sun.max" : "moon")
@@ -106,20 +110,51 @@ struct TopBar: View {
 
 struct PresetField: View {
     @EnvironmentObject var m: SynthModel
+    @StateObject private var ask = NameAsk()
+
+    /// The factory presets, then the app's own.
+    private var all: [(name: String, make: () -> Patch)] {
+        Presets.all + m.userPresets.map { u in (u.name, { u.patch }) }
+    }
 
     private func step(_ d: Int) {
-        let n = Presets.all.count
-        let i = Presets.all.firstIndex { $0.name == m.presetName } ?? 0
-        let p = Presets.all[(i + d + n) % n]
+        let list = all, n = list.count
+        let i = list.firstIndex { $0.name == m.presetName } ?? 0
+        let p = list[(i + d + n) % n]
         m.load(p.make(), name: p.name, morph: true)
     }
 
     var body: some View {
         HStack(spacing: 0) {
             Menu {
-                ForEach(Presets.all, id: \.name) { p in
-                    Button(p.name) { m.load(p.make(), name: p.name, morph: true) }
+                Section("Factory") {
+                    ForEach(Presets.all, id: \.name) { p in
+                        Button(p.name) { m.load(p.make(), name: p.name, morph: true) }
+                    }
                 }
+                if !m.userPresets.isEmpty {
+                    Section("My presets") {
+                        ForEach(m.userPresets) { u in
+                            Button(u.name) { m.load(u.patch, name: u.name, morph: true) }
+                        }
+                    }
+                }
+                Divider()
+                if m.isUserPreset {
+                    Button("Save “\(m.presetName)”") { m.saveUserPreset(m.presetName) }
+                }
+                Button("Save As…") { ask.start(m.isUserPreset ? m.presetName : m.presetName + " 2") }
+                if m.isUserPreset {
+                    Button("Delete “\(m.presetName)”") { m.deleteUserPreset(m.presetName) }
+                }
+                Divider()
+                Menu("Save in the FM-1") {
+                    ForEach(0..<max(m.link.slots.count, 8), id: \.self) { i in
+                        let name = i < m.link.slots.count ? m.link.slots[i] : nil
+                        Button("Slot \(i + 1)" + (name.map { ":  \($0)  (replace)" } ?? ":  empty")) { m.uploadToFM1(slot: i) }
+                    }
+                }
+                .disabled(m.link.state != .linked)
             } label: {
                 HStack {
                     Image(systemName: "waveform").font(.system(size: 10)).foregroundColor(Theme.b)
@@ -146,6 +181,48 @@ struct PresetField: View {
         .background(RoundedRectangle(cornerRadius: 4).fill(Theme.p.field))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.p.line))
         .help("A new preset moves there over the glide time")
+        .alert("Save preset", isPresented: $ask.shown) {
+            TextField("Name", text: $ask.name)
+            Button("Save") { m.saveUserPreset(ask.name) }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The sound as it is now, kept in the app. The FM-1 keeps 15 characters of its name.")
+        }
+    }
+}
+
+/// The name asked for by Save As.
+final class NameAsk: ObservableObject {
+    @Published var shown = false
+    @Published var name = ""
+    func start(_ n: String) {
+        name = n
+        shown = true
+    }
+}
+
+/// The FM-1 over USB: grey not there, amber found, teal connected (a click: the link on or off).
+struct FM1Badge: View {
+    @EnvironmentObject var m: SynthModel
+
+    var body: some View {
+        let st = m.link.state, on = m.link.enabled
+        let c: Color = !on ? Theme.dim.opacity(0.5) : st == .linked ? Theme.b : st == .found ? Theme.a : Theme.dim
+        Button { m.link.enabled.toggle() } label: {
+            HStack(spacing: 5) {
+                Circle().fill(c).frame(width: 7, height: 7)
+                Text("FM-1").font(Theme.label(11, .heavy)).tracking(0.8)
+                    .foregroundColor(st == .linked && on ? Theme.text : Theme.dim)
+            }
+            .frame(width: 58, height: 26)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.p.module))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(st == .linked && on ? Theme.b.opacity(0.6) : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .help(!on ? "The FM-1 link is off: click to switch it on"
+              : st == .linked ? "\(m.link.message). The FM-1 follows this app; its KEY, SCALE and OCT turns come back here. Click: link off"
+              : st == .found ? "\(m.link.message.isEmpty ? "FM-1 found" : m.link.message): waiting for the Drone Synth firmware to answer"
+              : "No FM-1 on USB. Connect it with a cable (it runs the Drone Synth firmware)")
     }
 }
 

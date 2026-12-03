@@ -28,6 +28,18 @@ int32_t plat_enc(int role)
 }
 uint32_t plat_master(void) { return master; }
 int plat_midi_in(uint32_t *pkt, int *port) { (void)pkt; (void)port; return 0; }
+static uint8_t sx_last[512];
+static uint32_t sx_n, sx_count;
+int plat_sysex_send(const uint8_t *f, uint32_t n)   /* the link's answers: the last kept */
+{
+    if (n > sizeof sx_last || f[0] != 0xF0 || f[n - 1] != 0xF7)
+        return -1;
+    memcpy(sx_last, f, n);
+    sx_n = n;
+    sx_count++;
+    return 0;
+}
+uint32_t plat_usb_session(void) { return 1u; }
 int plat_store_load(uint32_t obj, void *dst, uint32_t max)
 {
     if (!store_len[obj]) return -1;
@@ -288,6 +300,46 @@ int main(void)
     expect("preset", 7);
     printf("  store writes: %d\n", store_writes);
 
+    printf("the Mac's link: HELLO, a key, a sound kept in slot 4\n");
+    {
+        static const uint8_t hello[] = {0x7D, 0x44, 0x53, 0x01};
+        static const uint8_t key7[] = {0x7D, 0x44, 0x53, 0x03, 0, 0, 0x51, 0x3A};
+        static uint8_t patch[3 + 21 + 2 * DP_COUNT + 1 + 5];
+        uint32_t n = 0, i;
+        app_sysex(hello, sizeof hello);
+        expect("link", 1);
+        if (sx_n < 9 || sx_last[4] != 2) {
+            printf("  FAIL no INFO\n");
+            fails++;
+        }
+        app_sysex(key7, sizeof key7);
+        expect("key", 7);
+        patch[n++] = 0x7D, patch[n++] = 0x44, patch[n++] = 0x53;
+        patch[n++] = 5, patch[n++] = 3, patch[n++] = 3;               /* play + keep, slot 4 */
+        patch[n++] = DP_COUNT >> 7, patch[n++] = DP_COUNT & 0x7F;
+        memcpy(patch + n, "FROM MAC", 8);
+        n += 16;
+        for (i = 0; i < DP_COUNT; i++)
+            patch[n++] = 0x3F, patch[n++] = 0x7F;                    /* every value mid */
+        patch[n++] = 1;
+        patch[n++] = 2, patch[n++] = 0, patch[n++] = 20, patch[n++] = 0x5D, patch[n++] = 0x60;   /* LFO 3 */
+        app_sysex(patch, n);
+        expect("user_used", 1 | 8);
+        expect("preset", 10);
+        run(4000);
+        expect("routes", 1);
+        /* the FM-1's own key turn goes to the Mac */
+        keys = 1u << 9;
+        run(48);
+        keys = 0;
+        run(48);
+        if (sx_n != 10 || sx_last[4] != 3 || sx_last[6] != 0) {
+            printf("  FAIL the key turn did not go to the Mac\n");
+            fails++;
+        }
+        printf("  %u frames to the Mac\n", sx_count);
+    }
+
     printf("PLAY off: silent, then the settings kept\n");
     tap(B_PLAY);
     expect("power", 0);
@@ -304,7 +356,7 @@ int main(void)
     app_init();
     app_ui_init();
     run(500);
-    expect("preset", 7);
+    expect("preset", 10);
     expect("power", 0);
     tap(B_PLAY);
     run(3000);

@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import DroneDSP
 import SwiftUI
@@ -186,6 +187,46 @@ enum Presets {
     static func base() -> Patch { all[0].make() }
 }
 
+/// A sound saved in the app (its own presets, kept in ~/Library/Application Support/Drone Synth/presets.json).
+struct UserPreset: Codable, Identifiable, Equatable {
+    var name: String
+    var values: [Float]
+    var mods: [Float]
+    var id: String { name }
+
+    var patch: Patch {
+        var p = Patch()
+        // a preset saved by an earlier version is moved into this layout (core: drone_migrate)
+        if values.count == PID.count {
+            p.values = values
+        } else if drone_migrate(values, Int32(values.count), &p.values, 0) != 1 {
+            p = Presets.base()
+        }
+        if mods.count == PID.lfos * PID.count { p.mods = mods }
+        return p
+    }
+}
+
+enum UserPresets {
+    static var file: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Drone Synth", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("presets.json")
+    }
+
+    static func load() -> [UserPreset] {
+        guard let d = try? Data(contentsOf: file) else { return [] }
+        return (try? JSONDecoder().decode([UserPreset].self, from: d)) ?? []
+    }
+
+    static func save(_ all: [UserPreset]) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let d = try? enc.encode(all) { try? d.write(to: file, options: .atomic) }
+    }
+}
+
 /// One LFO route, for the matrix.
 struct Route: Identifiable, Hashable {
     let lfo: Int
@@ -221,6 +262,11 @@ final class SynthModel: ObservableObject {
     @Published var showSettings = false
     @Published var presetName = ""
     @Published var audioError: String?
+    /// The presets saved in the app, by name.
+    @Published private(set) var userPresets: [UserPreset] = UserPresets.load()
+    /// The FM-1 over USB MIDI (FM1Link.swift).
+    let link = FM1Link()
+    private var linkWatch: AnyCancellable?
     @Published var dark: Bool {
         didSet {
             ThemeStore.dark = dark
@@ -260,6 +306,15 @@ final class SynthModel: ObservableObject {
             audioError = "Audio could not start: \(error.localizedDescription)"
         }
 
+        // the FM-1: its KEY / SCALE / OCT turns come here; linked, it gets the whole sound
+        link.onSet = { [weak self] id, v in self?.set(id, v, fromLink: true) }
+        link.onLinked = { [weak self] in
+            guard let self else { return }
+            self.link.patch(values: self.values, mods: self.mods, name: self.presetName, play: true)
+        }
+        linkWatch = link.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        link.start()
+
         // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback
         let dsp = self.dsp
         let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in _ = drone_idle(dsp, 2) }
@@ -279,11 +334,14 @@ final class SynthModel: ObservableObject {
 
     func stepped(_ id: Int) -> Bool { drone_param_stepped(Int32(id)) != 0 }
 
-    func set(_ id: Int, _ v: Float) {
+    func set(_ id: Int, _ v: Float, fromLink: Bool = false) {
         let (lo, hi) = range(id)
         var x = min(max(v, lo), hi)
         if stepped(id) { x = x.rounded() }
-        if values[id] != x { values[id] = x }
+        if values[id] != x {
+            values[id] = x
+            if !fromLink { link.set(id, x) }
+        }
         drone_set_param(dsp, Int32(id), x)
     }
 
@@ -294,7 +352,10 @@ final class SynthModel: ObservableObject {
         if abs(x) < 0.02 { x = 0 }
         let key = lfo * 10000 + id
         if x != 0 { if !routeOrder.contains(key) { routeOrder.append(key) } } else { routeOrder.removeAll { $0 == key } }
-        if mods[lfo * PID.count + id] != x { mods[lfo * PID.count + id] = x }
+        if mods[lfo * PID.count + id] != x {
+            mods[lfo * PID.count + id] = x
+            link.mod(lfo, id, x)
+        }
         drone_set_lfo_mod(dsp, Int32(lfo), Int32(id), x)
     }
 
@@ -357,6 +418,7 @@ final class SynthModel: ObservableObject {
             drone_morph(dsp, target, p.mods, max(0.05, values[PID.glide])) // over the glide time set now
             for i in 0..<PID.count where i != PID.power { values[i] = target[i] }
             mods = p.mods
+            link.patch(values: values, mods: mods, name: name, play: true) // the FM-1 moves there too
         } else {
             for i in 0..<PID.count { set(i, p.values[i]) }
             for l in 0..<PID.lfos { for i in 0..<PID.count { setMod(l, i, p.mods[l * PID.count + i]) } }
@@ -364,6 +426,30 @@ final class SynthModel: ObservableObject {
             if presetName != "" { set(PID.power, power) }
         }
         presetName = name
+    }
+
+    // MARK: the app's own presets
+
+    var isUserPreset: Bool { userPresets.contains { $0.name == presetName } }
+
+    /// The sound as it is now, kept under name (a preset of that name is replaced).
+    func saveUserPreset(_ name: String) {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        let p = UserPreset(name: n, values: values, mods: mods)
+        if let i = userPresets.firstIndex(where: { $0.name == n }) { userPresets[i] = p } else { userPresets.append(p) }
+        UserPresets.save(userPresets)
+        presetName = n
+    }
+
+    func deleteUserPreset(_ name: String) {
+        userPresets.removeAll { $0.name == name }
+        UserPresets.save(userPresets)
+    }
+
+    /// The sound as it is now into the FM-1's user slot (0..7), under the preset's name.
+    func uploadToFM1(slot: Int) {
+        link.patch(values: values, mods: mods, name: presetName, play: true, slot: slot)
     }
 
     func save() {

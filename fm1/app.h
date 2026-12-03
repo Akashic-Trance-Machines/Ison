@@ -21,5 +21,9 @@ void app_input_only(void);
 void app_say(const char *a, const char *b);
 
 /* the host simulator's checks (host/plat_host.c "expect") */
+/* the Mac app's link: SysEx frames F0 7D 44 53 .. F7 (app.c "link") */
+#define APP_SYSEX
+int app_sysex(const uint8_t *p, uint32_t n);
+
 #define APP_HOST_EXPECT
 int app_expect(const char *what, int *got);

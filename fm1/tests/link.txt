@@ -1,0 +1,30 @@
+# The Mac app's link (SysEx F0 7D 44 53 ..): tools/build.py ../fm1 --host, then
+#   fm1/build/host/dronesynth_host fm1/tests/link.txt fm1/build/host
+wait 1500
+expect link 0
+sysex F0 7D 44 53 01 F7
+wait 100
+expect link 1
+sysex_out
+# SET: KEY (id 0) to G (7 of 0..11: 14 bits 10426)
+sysex F0 7D 44 53 03 00 00 51 3A F7
+wait 100
+expect key 7
+# the FM-1's own key turn goes to the Mac: D (2 of 0..11: 2979)
+key 9 down
+wait 50
+key 9 up
+wait 100
+expect key 2
+expect_sysex F0 7D 44 53 03 00 00 17 23 F7
+sysex_out
+# a sound from the Mac: played (over the glide time) and kept in user slot 3 (all values mid, one route: LFO 2 on parameter 20)
+sysex F0 7D 44 53 05 03 02 00 5A 4D 41 43 20 54 45 53 54 00 00 00 00 00 00 00 00 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 3F 7F 01 01 00 14 5D 60 F7
+wait 500
+expect user_used 4
+expect preset 9
+expect dirty 0
+wait 3500
+expect routes 1
+sysex_out
+shot link_patch.png

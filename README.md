@@ -49,6 +49,16 @@ This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
 - The **MATRIX** tab lists every route with its source, amount, destination and live output.
 - The **SEQUENCER** tab holds the chord steps, the patterns (I–IV–V–vi and more), the tempo and which voices follow.
 - The sun and moon button switches theme. Space starts and stops the drone. ⌘, opens Settings.
+- The preset menu keeps your own presets (**Save As…**, **Save**, **Delete**), in `~/Library/Application Support/Drone Synth/presets.json`. **Save in the FM-1** puts the sound as it is now in one of the FM-1's 8 user slots.
+
+### The FM-1 link
+
+Connect the FM-1 (running this firmware) to the Mac with a USB cable. The **FM-1** badge in the top bar turns teal when the link is up; a click switches the link off and on.
+
+- Once linked, the FM-1 takes the app's sound (moving there over the glide time).
+- From then on, every knob, LFO route and preset change in the app goes to the FM-1.
+- The FM-1's own KEY, SCALE and OCT turns (its keys, SEL, OCT−/OCT+, a MIDI note) come back to the app. POWER stays each one's own.
+- The link is SysEx over USB MIDI: `F0 7D 44 53 cmd … F7` (`fm1/app.c`, section "link"; `macos/FM1Link.swift`). The simulator script `fm1/tests/link.txt` tests it.
 
 ## FM-1 firmware
 
@@ -66,7 +76,7 @@ python3 tools/build.py ../fm1               # the firmware package: fm1/build/dr
 python3 tools/fm1_install.py ../fm1/build/dronesynth.fwsc
 ```
 
-The last build used 150 of 581 KB of flash, 42 of 96 KB of `.data`/`.bss`, and 319 of 336 KB of the RAM pool. On the FM-1 each voice has 8 ghosts (`DRONE_GHOSTS`); on the Mac it has 16.
+The last build used 151 of 581 KB of flash, 45 of 96 KB of `.data`/`.bss`, and 316 of 336 KB of the RAM pool. On the FM-1 each voice has 8 ghosts (`DRONE_GHOSTS`); on the Mac it has 16.
 
 Sounds saved by an earlier version, on the FM-1 and in the macOS app, are moved into the current parameter layout when they load. New parameters get Init's values (`drone_migrate` in the core).
 
@@ -85,7 +95,7 @@ M-VAVE's own firmware can be put back the same way, with fm1-base's web installe
 | FX | Chorus A, chorus B, reverb and decay. Press FX again, or turn SELECT, for SPACE: STEREO A, STEREO B, SHIMMER and WIDTH, with a map of where each oscillator sits. |
 | SEL | Key, scale, A4 tuning and just intonation. |
 | GLO | The global list: glide, motion, width, volume, voice size, breath, tuning, lows, the CPU guard's swarm layers, and the CPU load. |
-| SAVE | Saves to one of 8 user slots. SELECT or K1 picks the slot, K2 moves the cursor, K3 changes the letter. Press SAVE again to save. |
+| SAVE | Saves to one of 8 user slots (the Mac app can fill them too). SELECT or K1 picks the slot, K2 moves the cursor, K3 changes the letter. Press SAVE again to save. |
 | PLAY | Turns the drone on and off. Once it has gone silent, the current sound is kept for the next power-on. |
 | ARP | Turns the vowel filter on and off. |
 | OCT− / OCT+ | Moves both voices an octave. |

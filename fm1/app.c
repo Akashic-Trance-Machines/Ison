@@ -1627,9 +1627,11 @@ static void dest_name(int id, char *b)
     }
 }
 
-/* BREATHE: voice B's singers, a row each, the last seconds scrolling: sung (height), breathing in (a low red line) */
+/* BREATHE: voice B's singers, a row each, the last seconds scrolling: sung (height), breathing in (a low red line);
+ * every singer the chord type and CHOIR can use has its row (they change only when those are turned), grey while
+ * that singer is between notes */
 #define BR_COLS 110
-static int8_t br_hist[DRONE_OSC_PER_VOICE][BR_COLS];
+static int8_t br_hist[DRONE_OSC_PER_VOICE][BR_COLS];   /* -1 breathing in, 0..100 sung; +101: not heard then */
 static uint32_t br_at;
 static void br_record(void)              /* a column every 100 ms, whatever is on the screen */
 {
@@ -1640,29 +1642,32 @@ static void br_record(void)              /* a column every 100 ms, whatever is o
         return;
     br_at = now;
     drone_get_osc_breath(eng, 1, br);
+    drone_get_osc_state(eng, 1, osc_m, osc_g, osc_c);
     for (k = 0; k < DRONE_OSC_PER_VOICE; k++) {
+        int v = br[k] < 0.0f ? -1 : (int)(br[k] * 25.0f);   /* 0..25 */
         for (i = 0; i < BR_COLS - 1; i++)
             br_hist[k][i] = br_hist[k][i + 1];
-        br_hist[k][BR_COLS - 1] = (int8_t)(br[k] < 0.0f ? -1 : (int)(br[k] * 100.0f));
+        br_hist[k][BR_COLS - 1] = (int8_t)(osc_g[k] > 0.01f ? v : v + 64);   /* (64 up: not heard) */
     }
 }
 
 static void pic_breathe(void)
 {
-    int i, k, rows = 0, idx[DRONE_OSC_PER_VOICE];
-    drone_get_osc_state(eng, 1, osc_m, osc_g, osc_c);
-    for (k = 0; k < DRONE_OSC_PER_VOICE; k++)
-        if (osc_g[k] > 0.01f && rows < 12)
-            idx[rows++] = k;
+    int i, c, rows, idx[DRONE_OSC_PER_VOICE];
+    rows = drone_breath_slots(eng, 1, idx);
+    if (rows > 15)
+        rows = 15;                       /* (a row 6 pixels high at least) */
     for (i = 0; i < rows; i++) {
-        int32_t y = 4 + i * (DISP_H - 8) / (rows ? rows : 1), h = (DISP_H - 8) / (rows ? rows : 1) - 1, c;
+        int32_t y = 4 + i * (DISP_H - 8) / rows, h = (DISP_H - 8) / rows - 1;
         for (c = 0; c < BR_COLS; c++) {
-            int v = br_hist[idx[i]][c];
+            int v = br_hist[idx[i]][c], heard = v < 40;
             int32_t x = 10 + c * 2;
+            if (!heard)
+                v -= 64;
             if (v < 0)
-                cv_rect(x, y + h - 1, 2, 1, K_FX);
+                cv_rect(x, y + h - 1, 2, 1, heard ? K_FX : K_LINE);
             else if (v > 0)
-                cv_rect(x, y + h - v * h / 100, 2, v * h / 100, v > 98 ? K_B : RGB(50, 110, 114));
+                cv_rect(x, y + h - v * h / 25, 2, v * h / 25, !heard ? K_LINE : v > 24 ? K_B : RGB(50, 110, 114));
         }
     }
     if (pget(DP_BREATHE) <= 0.0f)
@@ -2162,6 +2167,217 @@ static void cpu_guard(uint32_t now)
         ui.disp = 1;
 }
 
+/* ------------------------------------------------------------------- link --- */
+/* The Mac app over USB MIDI, in SysEx frames F0 7D 44 53 cmd .. F7 ("DS"; every byte 7 bits):
+ *   HELLO  01                                     the Mac is there: answered with INFO; the FM-1 then tells it
+ *                                                  its KEY, SCALE and OCT turns (SET)
+ *   INFO   02 ver count(2) nuser used(2) preset(2) names(nuser x 16)   the FM-1's user slots
+ *   SET    03 id(2) value(2)                       a parameter, 14 bits over its range (both ways; POWER never)
+ *   MOD    04 lfo id(2) amount(2)                  an LFO route, 14 bits over -1..1
+ *   PATCH  05 flags slot count(2) name(16) values(count x 2) nroutes routes(nroutes x 5: lfo id(2) amount(2))
+ *            flags 1: play it (over the glide time), 2: keep it in user slot `slot`
+ *   STORED 06 slot ok                              a PATCH kept (then INFO again)
+ * two-byte numbers: the high 7 bits first */
+#define LK_VER 1
+enum { LK_HELLO = 1, LK_INFO = 2, LK_SET = 3, LK_MOD = 4, LK_PATCH = 5, LK_STORED = 6 };
+static const int16_t LINK_OUT[] = {DP_KEY, DP_SCALE, VA(DV_OCT), VB(DV_OCT)};   /* the FM-1's turns the Mac follows */
+#define NLINK_OUT ((int)(sizeof LINK_OUT / sizeof LINK_OUT[0]))
+static struct {
+    int on;                              /* a HELLO came in this USB session */
+    uint32_t session;                    /* plat_usb_session at the HELLO */
+    int last[NLINK_OUT];                 /* what the Mac knows of LINK_OUT */
+    uint32_t from_at;                    /* the last frame from the Mac (ms) */
+} lk;
+#define LKP load_tmp                     /* a PATCH as it comes (preset_load's, free between loads) */
+
+static int lk_on(void) { return lk.on && lk.session == plat_usb_session(); }
+static uint32_t lk_q(int id, float v)    /* a value as 14 bits over its range */
+{
+    float lo, hi, u;
+    drone_param_range(id, &lo, &hi);
+    u = hi > lo ? (v - lo) / (hi - lo) : 0.0f;
+    u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;
+    return (uint32_t)(u * 16383.0f + 0.5f);
+}
+static float lk_v(int id, uint32_t q)
+{
+    float lo, hi, v;
+    drone_param_range(id, &lo, &hi);
+    v = lo + (float)q / 16383.0f * (hi - lo);
+    return stepped(id) ? (float)ival(v) : v;
+}
+static uint32_t lk_14(const uint8_t *b) { return ((uint32_t)(b[0] & 0x7Fu) << 7) | (b[1] & 0x7Fu); }
+static void lk_put14(uint8_t *b, uint32_t x)
+{
+    b[0] = (uint8_t)(x >> 7 & 0x7Fu);
+    b[1] = (uint8_t)(x & 0x7Fu);
+}
+static void lk_send(const uint8_t *body, uint32_t n)   /* body: cmd .. (the head and F0 / F7 around it) */
+{
+    static uint8_t f[4 + 2 + NUSER * NAME_LEN + 16];
+    uint32_t i;
+    if (n + 5u > sizeof f)
+        return;
+    f[0] = 0xF0;
+    f[1] = 0x7D;
+    f[2] = 0x44;
+    f[3] = 0x53;
+    for (i = 0; i < n; i++)
+        f[4 + i] = body[i] & 0x7Fu;
+    f[4 + n] = 0xF7;
+    (void)plat_sysex_send(f, n + 5u);
+}
+static void lk_info(void)
+{
+    uint8_t b[10 + NUSER * NAME_LEN];
+    int i, k;
+    b[0] = LK_INFO;
+    b[1] = LK_VER;
+    lk_put14(b + 2, DP_COUNT);
+    b[4] = NUSER;
+    lk_put14(b + 5, user.used);
+    lk_put14(b + 7, (uint32_t)cur_preset);
+    for (i = 0; i < NUSER; i++)
+        for (k = 0; k < NAME_LEN; k++) {
+            char c = (user.used >> i & 1u) ? user.slot[i].name[k] : 0;
+            b[9 + i * NAME_LEN + k] = (uint8_t)(c > 0 && c < 127 ? c : 0);
+        }
+    lk_send(b, 9u + NUSER * NAME_LEN);
+}
+static void lk_set_out(int id, float v)
+{
+    uint8_t b[5];
+    b[0] = LK_SET;
+    lk_put14(b + 1, (uint32_t)id);
+    lk_put14(b + 3, lk_q(id, v));
+    lk_send(b, 5u);
+}
+static void lk_mark(void)                /* what the Mac knows now: nothing to tell it */
+{
+    int i;
+    for (i = 0; i < NLINK_OUT; i++)
+        lk.last[i] = ival(pget(LINK_OUT[i]));
+}
+
+/* a PATCH frame (p: from its cmd) into lk.p; 0 = it does not fit this build */
+static int lk_patch(const uint8_t *p, uint32_t n)
+{
+    uint32_t count, i, nr, at;
+    if (n < 21u)
+        return 0;
+    count = lk_14(p + 3);
+    if (count != DP_COUNT || n < 21u + 2u * count + 1u)
+        return 0;
+    for (i = 0; i < NAME_LEN; i++) {
+        uint8_t c = p[5 + i];
+        LKP.name[i] = (char)(c >= 32u && c < 127u ? c : 0);
+    }
+    LKP.name[NAME_LEN - 1] = 0;
+    for (i = 0; i < count; i++)
+        LKP.v[i] = lk_v((int)i, lk_14(p + 21 + 2 * i));
+    at = 21u + 2u * count;
+    nr = p[at++];
+    LKP.nroutes = 0;
+    for (i = 0; i < nr && at + 5u <= n; i++, at += 5u) {
+        uint32_t l = p[at], id = lk_14(p + at + 1);
+        float a = (float)lk_14(p + at + 3) / 16383.0f * 2.0f - 1.0f;
+        if (l < DRONE_NUM_LFOS && id < DP_COUNT && LKP.nroutes < NROUTES && (a > 0.004f || a < -0.004f)) {
+            route_t *r = &LKP.r[LKP.nroutes++];
+            r->lfo = (uint8_t)l;
+            r->id = (uint8_t)id;
+            r->amt = (int16_t)(a * 30000.0f);
+        }
+    }
+    return 1;
+}
+
+int app_sysex(const uint8_t *p, uint32_t n)
+{
+    uint32_t id;
+    if (n < 4u || p[0] != 0x7Du || p[1] != 0x44u || p[2] != 0x53u)
+        return 0;
+    p += 3;
+    n -= 3u;
+    lk.from_at = plat_ms();
+    switch (p[0]) {
+    case LK_HELLO:
+        if (!lk_on())
+            app_say("MAC", "CONNECTED");
+        lk.on = 1;
+        lk.session = plat_usb_session();
+        lk_mark();
+        lk_info();
+        break;
+    case LK_SET:
+        if (n < 5u)
+            break;
+        id = lk_14(p + 1);
+        if (id >= DP_COUNT || id == DP_POWER)
+            break;
+        drone_set_param(eng, (int)id, lk_v((int)id, lk_14(p + 3)));
+        lk_mark();                       /* (the Mac's own: not told back) */
+        edited();
+        break;
+    case LK_MOD:
+        if (n < 6u)
+            break;
+        id = lk_14(p + 2);
+        if (p[1] >= DRONE_NUM_LFOS || id >= DP_COUNT)
+            break;
+        {
+            float a = (float)lk_14(p + 4) / 16383.0f * 2.0f - 1.0f;
+            drone_set_lfo_mod(eng, p[1], (int)id, a > 0.004f || a < -0.004f ? a : 0.0f);
+        }
+        edited();
+        break;
+    case LK_PATCH: {
+        int flags = p[1], slot = p[2], kept = 0;
+        if (!lk_patch(p, n))
+            break;
+        if ((flags & 2) && slot < NUSER) {
+            user.slot[slot] = LKP;
+            user.used |= 1u << slot;
+            user.magic = USER_MAGIC;
+            user.count = DP_COUNT;
+            kept = plat_store_save(OBJ_USER, &user, sizeof user) == 0;
+            {
+                uint8_t b[3] = {LK_STORED, (uint8_t)slot, (uint8_t)kept};
+                lk_send(b, 3u);
+            }
+            lk_info();
+        }
+        if (flags & 1) {
+            patch_apply(&LKP, 1);       /* over the glide time */
+            if (kept)
+                cur_preset = nfactory() + slot;
+            dirty = !kept;
+            unsaved = 1;
+            lk_mark();
+            redraw_all();
+        }
+        app_say(kept ? "SAVED FROM MAC" : "FROM THE MAC", LKP.name);
+        break;
+    }
+    default:
+        break;
+    }
+    return 1;
+}
+
+static void link_frame(void)             /* the FM-1's own KEY, SCALE and OCT turns to the Mac */
+{
+    int i;
+    if (!lk_on())
+        return;
+    for (i = 0; i < NLINK_OUT; i++) {
+        int v = ival(pget(LINK_OUT[i]));
+        if (v != lk.last[i]) {
+            lk.last[i] = v;
+            lk_set_out(LINK_OUT[i], (float)v);
+        }
+    }
+}
+
 void app_frame(void)
 {
     uint32_t now = plat_ms();
@@ -2175,6 +2391,7 @@ void app_frame(void)
     lfo_record();
     br_record();
     cpu_guard(now);
+    link_frame();
 
     /* PRESETS rests: the preset loads */
     if (ui.browse >= 0 && now - ui.browse_at > 400u) {
@@ -2280,6 +2497,10 @@ int app_expect(const char *what, int *got)
         *got = ui.fxpage;
     else if (!strcmp(what, "stereo_b"))
         *got = ival(pget(VB(DV_STEREO)) * 100.0f);
+    else if (!strcmp(what, "link"))
+        *got = lk_on();
+    else if (!strcmp(what, "glide10"))
+        *got = ival(pget(DP_GLIDE) * 10.0f);
     else if (!strcmp(what, "user_used"))
         *got = (int)user.used;
     else

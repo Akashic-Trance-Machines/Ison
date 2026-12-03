@@ -367,17 +367,22 @@ struct Meter: View {
 
 // MARK: - Breathing: each singer of Choir B, a row; the last seconds scrolling
 
-/// Each singer's (oscillator slot's) breath over the last seconds, kept per slot: a chord change only shows or
-/// hides rows, it never starts the picture again.
+/// Each singer's (oscillator slot's) breath over the last seconds, kept per slot, and whether it sounded then:
+/// a chord change never starts the picture again, it only greys a row while that singer is between notes.
 final class BreathHistory {
     static let length = 240
     var rows: [[Float]] = Array(repeating: [], count: PID.oscs)
+    var heard: [[Bool]] = Array(repeating: [], count: PID.oscs)
     var last = Date.distantPast
 
     func record(_ breath: [Float], _ gain: [Float]) {
         for k in 0..<PID.oscs {
-            rows[k].append(gain[k] > 0.01 ? breath[k] : .nan) // (not singing now: nothing drawn)
-            if rows[k].count > Self.length { rows[k].removeFirst(rows[k].count - Self.length) }
+            rows[k].append(breath[k])
+            heard[k].append(gain[k] > 0.01)
+            if rows[k].count > Self.length {
+                rows[k].removeFirst(rows[k].count - Self.length)
+                heard[k].removeFirst(heard[k].count - Self.length)
+            }
         }
     }
 }
@@ -399,24 +404,25 @@ struct BreathView: View {
                     h.last = Date()
                     h.record(br, gain)
                 }
-                // the singers singing now, each on its own row, in a fixed order
-                let singers = Array((0..<PID.oscs).filter { gain[$0] > 0.01 }.prefix(24))
-                guard !singers.isEmpty else {
-                    ctx.draw(Text("CHOIR B IS SILENT").font(Theme.label(11, .heavy)).foregroundColor(Theme.dim),
-                             at: CGPoint(x: size.width / 2, y: size.height / 2))
-                    return
-                }
-                let rowH = (size.height - 8) / CGFloat(singers.count), cw = (size.width - 12) / CGFloat(BreathHistory.length)
+                // every singer the chord type and CHOIR can use, a row each, in a fixed order: the rows change
+                // only when CHOIR (or the chord type) is turned; a singer between notes is drawn grey
+                var slots = [Int32](repeating: 0, count: PID.oscs)
+                let n = Int(drone_breath_slots(m.dsp, 1, &slots))
+                let singers = slots.prefix(n).map(Int.init)
+                let rowH = (size.height - 8) / CGFloat(max(1, singers.count)), cw = (size.width - 12) / CGFloat(BreathHistory.length)
+                let gap: CGFloat = rowH > 4 ? 1 : 0
                 for (r, k) in singers.enumerated() {
-                    let y = 4 + CGFloat(r) * rowH, row = h.rows[k]
-                    for (i, v) in row.enumerated() where !v.isNaN {
+                    let y = 4 + CGFloat(r) * rowH, row = h.rows[k], heard = h.heard[k]
+                    for (i, v) in row.enumerated() {
                         let x = 6 + CGFloat(BreathHistory.length - row.count + i) * cw
+                        let on = heard[i]
                         if v < 0 {
-                            ctx.fill(Path(CGRect(x: x, y: y + rowH - 2, width: cw + 0.5, height: 2)), with: .color(Theme.p.fx.opacity(0.7)))
+                            ctx.fill(Path(CGRect(x: x, y: y + rowH - 2, width: cw + 0.5, height: min(2, rowH))),
+                                     with: .color(on ? Theme.p.fx.opacity(0.7) : Theme.dim.opacity(0.35)))
                         } else {
-                            let bh = CGFloat(v) * (rowH - 1.5)
-                            ctx.fill(Path(CGRect(x: x, y: y + rowH - bh, width: cw + 0.5, height: bh)),
-                                     with: .color(Theme.b.opacity(v > 0.99 ? 0.75 : 0.4)))
+                            let bh = CGFloat(v) * (rowH - gap)
+                            let c = on ? Theme.b.opacity(v > 0.99 ? 0.75 : 0.4) : Theme.dim.opacity(0.28)
+                            ctx.fill(Path(CGRect(x: x, y: y + rowH - bh, width: cw + 0.5, height: bh)), with: .color(c))
                         }
                     }
                 }

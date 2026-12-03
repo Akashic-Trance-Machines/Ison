@@ -215,6 +215,62 @@ int main(void)
         drone_destroy(e);
     }
 
+    printf("vowel: A -> U on choir B moves over the glide time (3 s)\n");
+    {
+        float hz[DRONE_NUM_FORMANTS], amp[DRONE_NUM_FORMANTS], q[DRONE_NUM_FORMANTS];
+        e = make(0);
+        drone_set_param(e, VP(1, DV_VOWEL_ON), 1);
+        drone_set_param(e, VP(1, DV_VOWEL1), 0);
+        drone_set_param(e, VP(1, DV_VMIX), 0);
+        for (int i = 0; i < 40; i++) win_rms(e);
+        drone_get_formants(e, 1, hz, amp, q);
+        float fa = hz[0];
+        drone_set_param(e, VP(1, DV_VOWEL1), 4);
+        float at[3];
+        for (int k = 0, t = 0; k < 3; k++) {
+            int until = k == 0 ? 5 : k == 1 ? 15 : 45; // 0.5 s, 1.5 s, 4.5 s
+            for (; t < until; t++) win_rms(e);
+            drone_get_formants(e, 1, hz, amp, q);
+            at[k] = hz[0];
+        }
+        float fu = at[2], span = fa - fu;
+        float u05 = (fa - at[0]) / span, u15 = (fa - at[1]) / span;
+        int ok = span > 50 && u05 > 0.05f && u05 < 0.35f && u15 > u05 && u15 < 0.95f;
+        printf("  F1 %.0f Hz -> %.0f Hz: %.0f%% of the way at 0.5 s, %.0f%% at 1.5 s  %s\n", fa, fu, u05 * 100, u15 * 100,
+               ok ? "ok" : "FAIL");
+        fails += !ok;
+        drone_destroy(e);
+    }
+
+    printf("breath rows: the slots choir B can sing on stay the same through the sequencer's chords\n");
+    {
+        int slots[256], first[256], n0, changed = 0;
+        e = make(1);
+        drone_set_param(e, VP(1, DV_CHORD), 4); // a triad
+        drone_set_param(e, VP(1, DV_SWARM), 0.5f);
+        drone_set_param(e, VP(1, DV_FOLLOW), 1);
+        drone_set_param(e, DP_SEQ_BPM, 120);
+        drone_set_param(e, DP_SEQ_BEATS, 2);
+        drone_set_param(e, DP_SEQ_ON, 1);
+        int layers = drone_get_max_layers(e), want = 3 * (1 + (int)ceilf(0.5f * (layers - 1)));
+        win_rms(e);
+        n0 = drone_breath_slots(e, 1, first);
+        for (int i = 0; i < 120; i++) { // 12 s, 12 chords
+            win_rms(e);
+            int n = drone_breath_slots(e, 1, slots);
+            changed += n != n0;
+            for (int k = 0; k < n && n == n0; k++) changed += slots[k] != first[k];
+        }
+        drone_set_param(e, VP(1, DV_SWARM), 1);
+        win_rms(e);
+        int nfull = drone_breath_slots(e, 1, slots);
+        int ok = n0 == want && !changed && nfull == 3 * layers;
+        printf("  %d rows (want %d), %d changes through 12 chords; CHOIR full: %d rows  %s\n", n0, want, changed, nfull,
+               ok ? "ok" : "FAIL");
+        fails += !ok;
+        drone_destroy(e);
+    }
+
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }
