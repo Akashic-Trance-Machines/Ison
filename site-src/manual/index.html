@@ -39,6 +39,7 @@
       <li><a href="#presets">Presets</a></li>
       <li><a href="#settings">Settings</a></li>
       <li><a href="#plugins">The plugins</a></li>
+      <li><a href="#web">In the browser</a></li>
       <li><a href="#fm1">The FM-1</a></li>
       <li><a href="#link">The app and the FM-1 together</a></li>
       <li><a href="#tech">Technical details</a></li>
@@ -48,8 +49,9 @@
 
   <main id="main"><article>
     <h1>Manual</h1>
-    <p>Ison is one synth in three places: an app for the Mac, a plugin for your DAW (AU, VST3, CLAP), and firmware
-      for the M-VAVE FM-1. All three run the same engine, so a sound is the same everywhere.</p>
+    <p>Ison is one synth in four places: an app for the Mac, a plugin for your DAW (AU, VST3, CLAP),
+      <a href="../app/">a page in your browser</a> (phones too), and firmware for the M-VAVE FM-1. All of them run the
+      same engine, so a sound is the same everywhere.</p>
 
     <h2 id="start">Start</h2>
     <ol class="steps">
@@ -182,6 +184,18 @@
       <li>A MIDI note sets the key (its pitch class), so a clip can change key on the beat.</li>
       <li>The host saves the whole sound with the project: values, LFO routes, the preset's name.</li>
       <li>The FM-1 link is off in the plugin unless you switch it on in its Settings.</li>
+    </ul>
+
+    <h2 id="web">In the browser</h2>
+    <p><a href="../app/">Ison in the browser</a> runs the same engine as WebAssembly, in the browser's audio thread.
+      It works in Chrome, Edge, Firefox and Safari, on a computer and on a phone.</p>
+    <ul>
+      <li>On a phone the modules are pages: tap a tab or swipe left and right. A wide screen shows them all at once.</li>
+      <li>Drag a knob up or right; double-tap to reset it; hold it to set how far each LFO moves it.</li>
+      <li>Your sound and your own presets stay in this browser. <b>Add to Home Screen</b> makes it an app that works offline.</li>
+      <li>On an iPhone, sound plays with the ring switch off too (iOS 17 and newer). The screen stays on while the
+        drone plays (Settings).</li>
+      <li>Fewer <i>voices per note</i> (Settings) is less work for an older phone.</li>
     </ul>
 
     <h2 id="fm1">The FM-1</h2>
