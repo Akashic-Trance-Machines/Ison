@@ -9,5 +9,6 @@
   "cheat": "https://akashic-trance-machines.github.io/Ison/manual/",
   "image": "docs/img/fm1-home.png",
   "color": "#7FD1C9",
-  "sounds": "none"
+  "sounds": "none",
+  "verify": "hub-d0cec007"
 }
