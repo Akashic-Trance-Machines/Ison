@@ -7,3 +7,4 @@ fm1/build/
 plugin/deps/
 plugin/build/
 site/
+.claude/

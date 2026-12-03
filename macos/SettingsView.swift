@@ -1,3 +1,4 @@
+import AppKit
 import DroneDSP
 import SwiftUI
 
@@ -70,6 +71,7 @@ struct SettingsView: View {
                         .font(.system(size: 12, weight: .semibold))
                     Toggle("Mac silent while the FM-1 is linked", isOn: $m.muteWhenLinked)
                         .font(.system(size: 12, weight: .semibold))
+                    if !m.isPlugin { FlashPanel() }
 
                     Text("LFO").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
                         .padding(.top, 6)
@@ -94,4 +96,55 @@ struct SettingsView: View {
         .padding(24)
         .frame(width: 600)
     }
+}
+
+/// The firmware onto a connected FM-1: the Ison firmware that came with the app, or a package picked from disk.
+struct FlashPanel: View {
+    @EnvironmentObject var m: SynthModel
+    @StateObject private var st = FlashAsk()
+
+    private func pick() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.init(filenameExtension: "fwsc") ?? .data]
+        p.message = "An FM-1 firmware package (.fwsc)"
+        if p.runModal() == .OK, let url = p.url { st.url = url }
+    }
+
+    var body: some View {
+        let f = m.flasher, running = f.phase == .running
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let b = FM1Flasher.bundled {
+                    Button("Install Ison \(b.version) on the FM-1") { st.url = b.url }.disabled(running)
+                }
+                Button("Other package…") { pick() }.disabled(running || !FM1Flasher.available)
+            }
+            switch f.phase {
+            case .idle:
+                Text(FM1Flasher.available ? "Connect the FM-1 with a USB cable. Back to another firmware: its own installer, or Other package."
+                     : "This build of the app has no installer in it.")
+                    .font(.system(size: 10)).foregroundColor(.secondary)
+            case .running:
+                ProgressView(value: f.progress)
+                Text(f.status + "  Do not unplug the FM-1.").font(.system(size: 10)).foregroundColor(.secondary)
+            case .done(let id):
+                Text("Installed: the FM-1 runs \(id)").font(.system(size: 10, weight: .semibold)).foregroundColor(.green)
+            case .failed(let why):
+                Text(why).font(.system(size: 10, weight: .semibold)).foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 4)
+        .alert("Install on the FM-1?", isPresented: Binding(get: { st.url != nil }, set: { if !$0 { st.url = nil } })) {
+            Button("Install") { if let u = st.url { m.flasher.install(u) }; st.url = nil }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) { st.url = nil }
+        } message: {
+            Text("\(st.url?.lastPathComponent ?? "") goes onto the connected FM-1. It takes about a minute; keep the cable in until it is done.")
+        }
+    }
+}
+
+/// The package FlashPanel asks about.
+final class FlashAsk: ObservableObject {
+    @Published var url: URL?
 }

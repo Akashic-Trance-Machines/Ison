@@ -55,6 +55,10 @@ for b in Ison.vst3 Ison.component; do
     ditto "$src" "$OUT/$b"
     # the AU's own Info.plist (its AudioComponents entry): with Ninja, CMake writes a plain one over it
     [ "$b" = Ison.component ] && cp build/plugin-cmake-auv2/ison_auv2-build-helper-output/auv2_Info.plist "$OUT/$b/Contents/Info.plist"
+    # the CLAP inside, always this build's (CMake copies it only when the wrapper itself is rebuilt)
+    rm -rf "$OUT/$b/Contents/PlugIns/Ison.clap"
+    mkdir -p "$OUT/$b/Contents/PlugIns"
+    ditto "$CLAP" "$OUT/$b/Contents/PlugIns/Ison.clap"
     codesign --force --deep --sign - "$OUT/$b" >/dev/null
 done
 echo "Built: $OUT/Ison.clap, Ison.vst3, Ison.component"

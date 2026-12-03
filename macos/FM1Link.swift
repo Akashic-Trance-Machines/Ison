@@ -96,8 +96,16 @@ final class FM1Link: ObservableObject {
         return n.contains("ISON FM-1") || n.contains("DRONE SYNTH") || n.contains("FM-1") || n.contains("FM1")
     }
 
+    /// Kept off the port for a moment (a firmware being installed): the link drops and comes back after.
+    var suspended = false {
+        didSet {
+            guard suspended != oldValue else { return }
+            if suspended { drop() } else { scan() }
+        }
+    }
+
     func scan() {
-        guard enabled, client != 0 else { return }
+        guard enabled, !suspended, client != 0 else { return }
         let src = (0..<MIDIGetNumberOfSources()).map { MIDIGetSource($0) }.first(where: Self.isFM1) ?? 0
         let dst = (0..<MIDIGetNumberOfDestinations()).map { MIDIGetDestination($0) }.first(where: Self.isFM1) ?? 0
         if src == 0 || dst == 0 {
@@ -130,7 +138,7 @@ final class FM1Link: ObservableObject {
     private func hello() {
         helloAt = Date()
         hellos += 1
-        if state == .found && hellos > 3 { message = "FM-1 found, no answer: it needs the Ison firmware" }
+        if state == .found && hellos > 3 { message = "FM-1 found, no answer: it needs the Ison firmware (Settings: Install on the FM-1)" }
         send([Cmd.hello.rawValue])
     }
 

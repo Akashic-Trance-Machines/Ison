@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "ison",
+  "name": "Ison",
+  "author": "Akashic Trance Machines",
+  "license": "MPL-2.0",
+  "tagline": "A drone choir: a swarm and a breathing vowel choir to sing or play over",
+  "description": "Ison holds a key like the ison under Byzantine chant: voice A is a slow swarm of detuned wavetable oscillators, voice B a choir sung through a vowel filter, its singers breathing each on their own. Three LFOs, a chord sequencer through the key's degrees, shimmer reverb and stereo spread. Made to sing or play the flute over through a sound system. The same synth runs as a Mac app and as AU, VST3 and CLAP plugins.",
+  "tags": ["synth", "ambient", "chords", "sequencer"],
+  "install": "https://akashic-trance-machines.github.io/Ison/install/",
+  "site": "https://akashic-trance-machines.github.io/Ison/",
+  "source": "https://github.com/Akashic-Trance-Machines/Ison",
+  "screenshot": "docs/img/fm1-home.png",
+  "hardware": {
+    "models": ["FM-1"],
+    "flash": ["856014", "B36014"],
+    "features": ["usb-audio-in", "usb-audio-out", "screen-reader"]
+  },
+  "credits": "Built on fm1-base and felucca-bsp, from Felucca by Leo Kuroshita (Hügelton Instruments)."
+}

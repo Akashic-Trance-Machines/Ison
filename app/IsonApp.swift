@@ -17,6 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @main
 struct IsonApp: App {
+    init() {
+        if CommandLine.arguments.contains("--probe-fm1") { isonProbeFM1() }
+    }
+
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = SynthModel()
 

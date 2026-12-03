@@ -1,6 +1,10 @@
-# 2 Voice Drone Synth
+# Ison
 
-A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS app, and as firmware for the M-VAVE FM-1 (`fm1/`). Both share the same DSP core (`core/`), so they have the same sound, the same parameters and the same presets.
+**A drone choir**: a two-voice drone synth to sing or play over. It runs as a macOS app, as AU, VST3 and CLAP plugins, and as firmware for the M-VAVE FM-1 (`fm1/`). All of them share one DSP core (`core/`), so they have the same sound, the same parameters and the same presets.
+
+**Site, manual and the FM-1 version in the browser: <https://akashic-trance-machines.github.io/Ison/>**
+
+The *ison* is the note the choir holds under Byzantine chant. Ison started from page 3 of `Drone synth.pdf` and the "recreating monks" sound of ubdsp's Vowel Blender.
 
 - **Voice A ("continuous swarm")**: up to 30 band-limited wavetable oscillators (5 chord tones × 6 swarm layers). Then a 24 dB low-pass filter, drive, volume and chorus.
 - **Voice B ("choir")**: the same oscillators. Each singer has its own vibrato and pitch drift. The voice runs through three "singers", each with a bank of 5 formant filters, and morphs between two vowels. A lows bypass, a low-pass filter, drive, volume and chorus follow.
@@ -20,7 +24,10 @@ A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS
 | Path | What |
 | --- | --- |
 | `core/` | The shared DSP core. It is float-only and works without libm (`DRONE_NO_LIBM`). All its memory is one block (230 KB at 44.1 kHz). The factory presets are in `drone_presets.c`. |
-| `macos/` | The SwiftUI app and the AVAudioEngine host. Its layout borrows Serum 2's: a top bar with tabs (VOICES, MATRIX, SEQUENCER), modules with a dark display over a lighter deck of knobs, and the LFOs always at the bottom. It has a dark theme (warm greys) and a light one (desert). |
+| `app/` | The macOS app's entry point. |
+| `plugin/` | The CLAP plugin (`plugin/clap/ison_clap.c`) and the VST3 / AU wrappers around it (`plugin/wrap`, clap-wrapper). |
+| `site-src/` | The documentation site's own pages (`tools/make_docs.sh` puts the site together). |
+| `macos/` | IsonKit: the SwiftUI face and model the app and the plugins share, the AVAudioEngine host, the FM-1 link and installer. Its layout borrows Serum 2's: a top bar with tabs (VOICES, MATRIX, SEQUENCER), modules with a dark display over a lighter deck of knobs, and the LFOs always at the bottom. It has a dark theme (warm greys) and a light one (desert). |
 | `fm1/` | The FM-1 firmware app, built on [fm1-base](https://github.com/charlesvestal/fm1-base). |
 | `fm1-base/` | fm1-base, as a git submodule (MPL-2.0). |
 | `tools/` | Offline render, spectrum and FM-1 smoke tests, and the icon generator. |
@@ -28,7 +35,7 @@ A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS
 Clone with submodules:
 
 ```bash
-git clone --recursive https://github.com/Akashic-Trance-Machines/Drone-Synth
+git clone --recursive https://github.com/Akashic-Trance-Machines/Ison
 ```
 
 ## macOS
@@ -37,9 +44,9 @@ git clone --recursive https://github.com/Akashic-Trance-Machines/Drone-Synth
 ./build_app.sh
 ```
 
-This produces `build/Drone Synth.app`. Only the Command Line Tools are needed.
+This produces `build/Ison.app`. Only the Command Line Tools are needed. When `fm1/build/ison-X.Y.fwsc` exists (a release build of the firmware), the app carries it, and **Settings → Install Ison X.Y on the FM-1** installs it on a connected FM-1. The installer is fm1-base's own (its web installer's scripts, run in JavaScriptCore: `macos/FM1Flasher.swift`); `Ison --probe-fm1` only asks the FM-1 who it is.
 
-To share the app, `./share_app.sh` packs it as `build/Drone-Synth-macOS.zip`. The app is one binary for Apple Silicon and Intel, and needs macOS 14 or newer. It comes with a short read-me in Dutch and English. The app is not signed with a Developer ID, so macOS blocks it the first time; **System Settings → Privacy & Security → Open Anyway** opens it.
+To share the app, `./share_app.sh` packs it as `build/Ison-macOS.zip`. The app is one binary for Apple Silicon and Intel, and needs macOS 14 or newer. It comes with a short read-me in Dutch and English. The app is not signed with a Developer ID, so macOS blocks it the first time; **System Settings → Privacy & Security → Open Anyway** opens it.
 
 - Drag a knob up or to the right to turn it.
   - Hold ⇧ for fine steps.
@@ -51,7 +58,7 @@ To share the app, `./share_app.sh` packs it as `build/Drone-Synth-macOS.zip`. Th
 - The **MATRIX** tab lists every route with its source, amount, destination and live output.
 - The **SEQUENCER** tab holds the chord steps, the patterns (I–IV–V–vi and more), the tempo and which voices follow.
 - The sun and moon button switches theme. Space starts and stops the drone. ⌘, opens Settings.
-- The preset menu keeps your own presets (**Save As…**, **Save**, **Delete**), in `~/Library/Application Support/Drone Synth/presets.json`. **Save in the FM-1** puts the sound as it is now in one of the FM-1's 8 user slots.
+- The preset menu keeps your own presets (**Save As…**, **Save**, **Delete**), in `~/Library/Application Support/Ison/presets.json`. **Save in the FM-1** puts the sound as it is now in one of the FM-1's 8 user slots.
 
 ### The FM-1 link
 
@@ -63,6 +70,26 @@ Connect the FM-1 (running this firmware) to the Mac with a USB cable. The **FM-1
 - The FM-1's own KEY, SCALE and OCT turns (its keys, SEL, OCT−/OCT+, a MIDI note) come back to the app. POWER stays each one's own.
 - The link is SysEx over USB MIDI: `F0 7D 44 53 cmd … F7` (`fm1/app.c`, section "link"; `macos/FM1Link.swift`). The simulator script `fm1/tests/link.txt` tests it.
 
+## Plugins
+
+```bash
+./plugin/build_plugins.sh            # build/plugins: Ison.clap, Ison.vst3, Ison.component
+./plugin/build_plugins.sh --install  # and into ~/Library/Audio/Plug-Ins
+```
+
+The first run fetches the CLAP SDK, clap-wrapper, the VST3 SDK and Apple's AudioUnitSDK into `plugin/deps` (the versions clap-wrapper is made for). It needs CMake and Ninja. The CLAP is the engine with a C plugin layer around it (`plugin/clap/ison_clap.c`) and the app's whole face (`macos/PluginBridge.swift`); the VST3 and the Audio Unit carry the CLAP inside them. `auval -v aumu Ison AkTM` passes, and so does Steinberg's validator (47 tests).
+
+- Every engine parameter is automatable; the knobs follow the host.
+- A MIDI note sets the key.
+- The state holds the values, the LFO routes, the preset's name and the singers per note.
+
+## Documentation site
+
+```bash
+(cd fm1-base && python3 tools/build.py ../fm1 --release 1.0 && python3 tools/build.py ../fm1 --web)
+./tools/make_docs.sh                 # site/: GitHub Pages
+```
+
 ## FM-1 firmware
 
 ![The FM-1 screens in the host simulator](fm1/docs/screens.png)
@@ -73,10 +100,10 @@ Run these from `fm1-base/`. The device build uses JieLi's toolchain, which runs 
 
 ```bash
 sh tools/setup_toolchain.sh --only jieli,ac79-sdk
-python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/dronesynth_host
-../fm1/build/host/dronesynth_host ../fm1/tests/screens.txt ../fm1/build/host   # every page, with checks and screenshots
-python3 tools/build.py ../fm1               # the firmware package: fm1/build/dronesynth.fwsc
-python3 tools/fm1_install.py ../fm1/build/dronesynth.fwsc
+python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/ison_host
+../fm1/build/host/ison_host ../fm1/tests/screens.txt ../fm1/build/host   # every page, with checks and screenshots
+python3 tools/build.py ../fm1 --release 1.0 # the firmware package: fm1/build/ison-1.0.fwsc
+python3 tools/fm1_install.py ../fm1/build/ison-1.0.fwsc
 ```
 
 The last build used 151 of 581 KB of flash, 45 of 96 KB of `.data`/`.bss`, and 316 of 336 KB of the RAM pool. On the FM-1 each voice has 8 ghosts (`DRONE_GHOSTS`); on the Mac it has 16.
@@ -138,3 +165,7 @@ clang -O2 -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_preset
 clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include -Ifm1 -Icore/include \
   tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o /tmp/fm1_smoke && /tmp/fm1_smoke
 ```
+
+## Licence
+
+Ison is free and open source under the Mozilla Public License 2.0 (`LICENSE`). fm1-base and felucca-bsp are MPL-2.0 too; the CLAP SDK, clap-wrapper and the VST3 SDK are MIT, Apple's AudioUnitSDK is Apache-2.0. M-VAVE and FM-1 are trademarks of their owners; Ison is not made or endorsed by M-VAVE.

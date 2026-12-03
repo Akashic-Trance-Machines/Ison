@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ison · a drone choir</title>
+<meta name="description" content="Ison is a two-voice drone synth: a slow swarm and a breathing vowel choir, to sing or play over. A Mac app, AU / VST3 / CLAP plugins, and firmware for the M-VAVE FM-1.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem("ison-theme"); if (t) document.documentElement.dataset.theme = t; } catch (_) {}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="./">ISON <span>DRONE</span></a>
+  <nav aria-label="Site">
+    <a href="#play">Play</a>
+    <a href="#get">Get it</a>
+    <a href="manual/">Manual</a>
+    <a href="install/">Install on FM-1</a>
+    <a href="https://github.com/Akashic-Trance-Machines/Ison">Source</a>
+    <button class="theme" type="button" aria-label="Light or dark" onclick="flip()">◐</button>
+  </nav>
+</header>
+
+<main id="main">
+<div class="wrap">
+  <section class="hero">
+    <p class="label">A drone choir for the Mac, your DAW and the M-VAVE FM-1</p>
+    <h1>ISON <span>DRONE</span></h1>
+    <p class="lede">The <em>ison</em> is the note the choir holds under Byzantine chant. Ison holds yours: a slow
+      swarm of detuned oscillators, and a choir that sings through a vowel filter, each singer breathing on its own.
+      Set a key, start it, and sing, play the flute or the kaval over it.</p>
+    <div class="btns">
+      <a class="btn go" href="#get"><b>Get Ison</b><small>Mac app · AU · VST3 · CLAP · FM-1</small></a>
+      <a class="btn" href="#play"><b>Play it here</b><small>the FM-1 version, in this page</small></a>
+      <a class="btn" href="manual/"><b>The manual</b><small>every knob, every page</small></a>
+    </div>
+    <figure class="shot only-dark"><img src="img/ison-dark.png" width="1174" height="766"
+      alt="Ison on the Mac, dark theme: Swarm A, Choir B, Vowel and Space modules above, the LFOs and the key and chords below"></figure>
+    <figure class="shot only-light"><img src="img/ison-light.png" width="1174" height="766"
+      alt="Ison on the Mac, light (desert) theme: the same modules in sand and teal"></figure>
+  </section>
+
+  <section>
+    <h2>Two voices, one held breath</h2>
+    <div class="cards">
+      <div class="card a"><h3>Swarm A</h3><p>Up to five chord tones, each a cloud of detuned wavetable oscillators
+        (classic, organ, vox, reed, glass) that drift and flutter. A 24 dB low-pass, drive and chorus.</p></div>
+      <div class="card b"><h3>Choir B</h3><p>The same oscillators as singers, sung through banks of formant filters
+        that blend two vowels (A E I O U, EU, UU, AW, M). Each singer breathes: a phrase, a silent breath, in again.</p></div>
+      <div class="card l"><h3>Three LFOs</h3><p>Sine, breath, shruti and random shapes, each routed to any knob.
+        Drag an LFO's dot onto a knob; the matrix lists every route.</p></div>
+      <div class="card s"><h3>Chords that walk</h3><p>A chord sequencer moves through the key's degrees (I IV V vi
+        and more), at a tempo, an octave up or down per step. Every change crossfades singer by singer.</p></div>
+      <div class="card f"><h3>Space</h3><p>Each oscillator its own place in the stereo field, a large FDN reverb that
+        can shimmer up in octaves, and mid/side width.</p></div>
+      <div class="card b"><h3>Ten scales</h3><p>Major and minor, the modes, harmonic minor, and Bhairav, Hijaz and
+        Todi. Equal temperament or just intonation, A4 anywhere from 400 to 480 Hz.</p></div>
+    </div>
+  </section>
+
+  <section id="play">
+    <h2>Play it here</h2>
+    <p>This is the FM-1 firmware itself, compiled for your browser, with sound. Press <b>PLAY</b> to start the drone,
+      turn the knobs, press the keys to change the key. On a phone, turn it sideways.
+      <a href="emu/">Open it on its own page</a>.</p>
+    <div class="emu"><iframe src="emu/" title="Ison for the FM-1, running in the browser" loading="lazy"
+      allow="autoplay"></iframe></div>
+  </section>
+
+  <section id="get">
+    <h2>Get Ison</h2>
+    <div class="two">
+      <div>
+        <h3>On the Mac</h3>
+        <p>One download holds the app and the plugins, for Apple Silicon and Intel Macs, macOS 14 or newer.</p>
+        <div class="btns">
+          <a class="btn go" href="https://github.com/Akashic-Trance-Machines/Ison/releases/latest/download/Ison-macOS.zip">
+            <b>Download for Mac</b><small>Ison.app · AU · VST3 · CLAP</small></a>
+        </div>
+        <ol class="steps">
+          <li>Unzip it and drag <b>Ison.app</b> into Applications.</li>
+          <li>Plugins: put <code>Ison.component</code> in <code>~/Library/Audio/Plug-Ins/Components</code>,
+            <code>Ison.vst3</code> in <code>…/VST3</code> and <code>Ison.clap</code> in <code>…/CLAP</code>.</li>
+          <li>The first time, macOS blocks it (Ison is not signed with Apple). Open <b>System Settings → Privacy &amp;
+            Security</b> and click <b>Open Anyway</b>.</li>
+          <li>Press <kbd>Space</kbd> to start the drone.</li>
+        </ol>
+      </div>
+      <div class="fm1">
+        <h3>On the M-VAVE FM-1</h3>
+        <p>Install it from Chrome or Edge with the FM-1 on a USB cable, or from the Mac app (Settings → Install on
+          the FM-1). M-VAVE's own firmware goes back the same way.</p>
+        <div class="btns">
+          <a class="btn go" href="install/"><b>Install on the FM-1</b><small>Chrome or Edge, over USB</small></a>
+        </div>
+        <img src="img/fm1-screens.png" alt="The FM-1's screens running Ison: home, voices, vowel, LFOs, breathing, matrix, sequencer and space">
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Start here</h2>
+    <ol class="steps">
+      <li>Pick a preset: <b>Monks in a Cave</b> is the deep vowel choir, <b>Kaval D Hijaz</b> and <b>Flute G Minor</b>
+        are made to play a flute over.</li>
+      <li>Set the <b>KEY</b> and <b>SCALE</b> to your instrument. Chords and the sequencer stay in that key.</li>
+      <li>Turn <b>BREATHE</b> in Choir B up: the singers start to take breaths, each on its own.</li>
+      <li>Move <b>MIX</b> in Vowel slowly between its two vowels, or let an LFO move it.</li>
+      <li>Switch on the <b>SEQUENCER</b> to walk through I, IV, V and vi; every chord fades in singer by singer.</li>
+    </ol>
+    <p><a href="manual/">The manual</a> has the rest: every module, the FM-1's panel, the plugins and the link between
+      the app and the FM-1.</p>
+  </section>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Ison is free and open source (MPL-2.0), by Akashic Trance Machines.
+      <a href="https://github.com/Akashic-Trance-Machines/Ison">Source on GitHub</a> ·
+      <a href="manual/#credits">Credits</a> · <a href="https://thefirmwarehub.com/">The Firmware Hub</a></p>
+    <p>The FM-1 firmware is built on fm1-base and felucca-bsp, from Felucca by Leo Kuroshita (Hügelton Instruments).
+      M-VAVE and FM-1 are trademarks of their owners; Ison is not made or endorsed by M-VAVE. You install firmware at
+      your own risk; the installer can put M-VAVE's own firmware back.</p>
+  </div>
+</footer>
+<script>
+function flip() {
+  const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("ison-theme", r.dataset.theme); } catch (_) {}
+}
+</script>
+</body>
+</html>

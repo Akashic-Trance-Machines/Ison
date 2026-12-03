@@ -277,6 +277,9 @@ public final class SynthModel: ObservableObject {
     /// The FM-1 over USB MIDI (FM1Link.swift).
     let link: FM1Link
     private var linkWatch: AnyCancellable?
+    /// Installs the Ison firmware (or another package) on a connected FM-1 (the app only).
+    let flasher = FM1Flasher()
+    private var flasherWatch: AnyCancellable?
     /// The Mac silent while the FM-1 is linked (it plays the sound then).
     @Published var muteWhenLinked: Bool {
         didSet {
@@ -357,6 +360,8 @@ public final class SynthModel: ObservableObject {
             DispatchQueue.main.async { self?.updateMute() } // (after the link's change has landed)
         }
         if link.enabled { link.start() }
+        flasher.onBusy = { [weak self] busy in self?.link.suspended = busy }
+        flasherWatch = flasher.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
 
         // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback; in a plugin, the
         // host's automation is taken into the knobs here too
