@@ -11,7 +11,7 @@ enum PID {
     static let reverb = g(DP_REVERB), volume = g(DP_VOLUME), speed = g(DP_SPEED)
     static let tuneRef = g(DP_TUNE_REF), just = g(DP_JUST), glide = g(DP_GLIDE)
     static let revDecay = g(DP_REV_DECAY), voiceSize = g(DP_VOICE_SIZE), breath = g(DP_BREATH)
-    static let width = g(DP_WIDTH), power = g(DP_POWER)
+    static let width = g(DP_WIDTH), power = g(DP_POWER), shimmer = g(DP_SHIMMER)
     static let count = g(DP_COUNT)
 }
 
@@ -37,6 +37,7 @@ struct VoiceIDs {
     var vmix: Int { v(DV_VMIX) }
     var vres: Int { v(DV_VRES) }
     var lows: Int { v(DV_LOWS) }
+    var stereo: Int { v(DV_STEREO) }
 }
 
 let VA = VoiceIDs(voice: 0)
@@ -229,12 +230,15 @@ final class SynthModel: ObservableObject {
     }
 
     private func restore() -> Bool {
-        guard let v = store.array(forKey: "values") as? [Double], v.count == PID.count,
-              let m = store.array(forKey: "mods") as? [Double], m.count == PID.count
+        guard let v = store.array(forKey: "values") as? [Double],
+              let m = store.array(forKey: "mods") as? [Double], v.count == m.count
         else { return false }
+        // an earlier version's sound is moved into this layout (core: drone_migrate)
+        let inV = v.map(Float.init), inM = m.map(Float.init)
         var p = Patch()
-        p.values = v.map(Float.init)
-        p.mods = m.map(Float.init)
+        guard drone_migrate(inV, Int32(inV.count), &p.values, 0) == 1,
+              drone_migrate(inM, Int32(inM.count), &p.mods, 1) == 1
+        else { return false }
         load(p, name: store.string(forKey: "preset") ?? "Init")
         return true
     }

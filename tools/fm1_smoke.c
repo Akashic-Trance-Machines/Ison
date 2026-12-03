@@ -129,8 +129,77 @@ static void expect(const char *w, int v)
 }
 static double level_db(void) { double r = rms_n ? sqrt(rms_acc / rms_n) : 0; rms_acc = 0; rms_n = 0; return 20 * log10(r + 1e-12); }
 
+/* records as the first version saved them: the app must move them on */
+static void v1_patch(patch_v1_t *p, int preset, const char *name)
+{
+    float v[DP_COUNT], m[DP_COUNT];
+    int i, k, d;
+    drone_preset_get(preset, v, m);
+    memset(p, 0, sizeof *p);
+    strcpy(p->name, name);
+    for (i = 0; i < 16; i++) {
+        p->v[i] = v[i];
+        p->m[i] = m[i];
+    }
+    for (k = 0; k < 2; k++)
+        for (d = 0; d < 19; d++) {
+            p->v[16 + k * 19 + d] = v[DP_VOICE_BASE + k * DV_COUNT + d];
+            p->m[16 + k * 19 + d] = m[DP_VOICE_BASE + k * DV_COUNT + d];
+        }
+}
+
+static int migration_test(void)
+{
+    settings_v1_t s1;
+    user_v1_t u1;
+    int bad = 0;
+    printf("migration: the first version's records\n");
+    memset(&s1, 0, sizeof s1);
+    memset(&u1, 0, sizeof u1);
+    s1.magic = SET_MAGIC;
+    s1.count = DRONE_COUNT_V1;
+    s1.preset = 5;
+    s1.max_layers = 4;
+    v1_patch(&s1.p, 5, "Kaval D Hijaz");
+    s1.p.v[DP_KEY] = 7;
+    s1.p.v[16 + 19 + DV_VMIX] = 0.33f;   /* voice B's MIX in the old layout */
+    s1.p.v[DP_POWER] = 1;
+    u1.magic = USER_MAGIC;
+    u1.count = DRONE_COUNT_V1;
+    u1.used = 1;
+    v1_patch(&u1.slot[0], 2, "OLD SOUND");
+    plat_store_save(OBJ_SETTINGS, &s1, sizeof s1);
+    plat_store_save(OBJ_USER, &u1, sizeof u1);
+    app_init();
+#define CHECK(what, got, want)                                                                                    \
+    do {                                                                                                          \
+        int ok_ = fabs((double)(got) - (double)(want)) < 1e-4;                                                    \
+        printf("  %-22s %8.3f %s\n", what, (double)(got), ok_ ? "ok" : "FAIL");                                  \
+        bad += !ok_;                                                                                              \
+    } while (0)
+    CHECK("key", pget(DP_KEY), 7);
+    CHECK("B mix (moved)", pget(VB(DV_VMIX)), 0.33f);
+    CHECK("B wave (moved)", pget(VB(DV_WAVE)), 2);
+    CHECK("B stereo (new: Init)", pget(VB(DV_STEREO)), 0.7f);
+    CHECK("shimmer (new: Init)", pget(DP_SHIMMER), 0);
+    CHECK("preset", cur_preset, 5);
+    CHECK("layers", max_layers, 4);
+    CHECK("user slots", user.used, 1);
+    CHECK("user slot 1 B res", user.slot[0].v[VB(DV_VRES)], 0.95f);
+    printf("  user slot 1 name: %s\n", user.slot[0].name);
+    /* start again from nothing for the rest */
+    memset(store_len, 0, sizeof store_len);
+    store_writes = 0;
+    eng = 0;
+    eng_ready = 0;
+    max_layers = DRONE_MAX_LAYERS;
+    memset(&user, 0, sizeof user);
+    return bad;
+}
+
 int main(void)
 {
+    fails += migration_test();
     printf("boot\n");
     app_init();
     app_ui_init();

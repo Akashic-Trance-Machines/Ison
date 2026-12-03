@@ -36,7 +36,8 @@ struct SettingsView: View {
                         .padding(.top, 6)
                     row("Reverb decay", PID.revDecay,
                         String(format: "%.0f s", 2 * pow(20, m.values[PID.revDecay])))
-                    row("Stereo width", PID.width, Names.pct(m.values[PID.width]))
+                    row("Width", PID.width, Names.pct(m.values[PID.width]),
+                        hint: "Mid/side width of the whole sound: 0 mono, 70 as the voices' STEREO places them, 100 wider.")
                 }
                 .frame(width: 260)
 

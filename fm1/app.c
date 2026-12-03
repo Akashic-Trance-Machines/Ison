@@ -25,7 +25,7 @@
 #include "dronedsp.h"
 
 #define SR_FM1 44117.647f                /* the FM-1's real rate: 24 MHz / 544 */
-#define DSP_MEM (236u * 1024u)
+#define DSP_MEM (244u * 1024u)
 
 static uint8_t dsp_mem[DSP_MEM] PLAT_POOL __attribute__((aligned(8)));
 static DroneEngine *eng;
@@ -139,6 +139,7 @@ static const char *param_label(int id)
     case DV_VMIX: return "MIX";
     case DV_VRES: return "RES";
     case DV_LOWS: return "LOWS";
+    case DV_STEREO: return "STEREO";
     default: break;
     }
     switch (id) {
@@ -158,6 +159,7 @@ static const char *param_label(int id)
     case DP_BREATH: return "BREATH";
     case DP_WIDTH: return "WIDTH";
     case DP_POWER: return "POWER";
+    case DP_SHIMMER: return "SHIMMER";
     default: return "";
     }
 }
@@ -252,6 +254,28 @@ typedef struct {
     patch_t slot[NUSER];
 } user_t;
 
+_Static_assert(sizeof(user_t) <= 3840u, "a store object holds 3840 bytes at most");
+
+/* the same records as the first version saved them (DRONE_COUNT_V1 parameters): read once, moved on */
+typedef struct {
+    char name[NAME_LEN];
+    float v[DRONE_COUNT_V1];
+    float m[DRONE_COUNT_V1];
+} patch_v1_t;
+typedef struct {
+    uint32_t magic;
+    uint16_t count, preset;
+    patch_v1_t p;
+    uint8_t max_layers;
+    uint8_t rsv[3];
+} settings_v1_t;
+typedef struct {
+    uint32_t magic;
+    uint16_t count, used;
+    patch_v1_t slot[NUSER];
+} user_v1_t;
+static uint32_t store_raw[3840u / 4u];   /* an object as it was saved, before it is checked */
+
 static settings_t set;
 static user_t user;
 static int dirty;                        /* the sound changed since it was loaded or saved */
@@ -325,19 +349,52 @@ static int settings_save(void)
     return 0;
 }
 
+static void bytes_copy(void *d, const void *s, uint32_t n)
+{
+    uint8_t *dd = (uint8_t *)d;
+    const uint8_t *ss = (const uint8_t *)s;
+    while (n--)
+        *dd++ = *ss++;
+}
+
+static void patch_from_v1(patch_t *d, const patch_v1_t *s)
+{
+    tcpy(d->name, s->name, NAME_LEN);
+    drone_migrate(s->v, DRONE_COUNT_V1, d->v, 0);
+    drone_migrate(s->m, DRONE_COUNT_V1, d->m, 1);
+}
+
 static void settings_load(void)
 {
-    if (plat_store_load(OBJ_USER, &user, sizeof user) != (int)sizeof user || user.magic != USER_MAGIC ||
-        user.count != DP_COUNT) {
-        uint8_t *z = (uint8_t *)&user;
-        uint32_t i;
-        for (i = 0; i < sizeof user; i++)
-            z[i] = 0;
-        user.magic = USER_MAGIC;
-        user.count = DP_COUNT;
+    int n = plat_store_load(OBJ_USER, store_raw, sizeof store_raw), i;
+    const user_v1_t *u1 = (const user_v1_t *)store_raw;
+    const settings_v1_t *s1 = (const settings_v1_t *)store_raw;
+    uint8_t *z = (uint8_t *)&user;
+    for (i = 0; i < (int)sizeof user; i++)
+        z[i] = 0;
+    if (n == (int)sizeof user && ((const user_t *)store_raw)->magic == USER_MAGIC &&
+        ((const user_t *)store_raw)->count == DP_COUNT) {
+        bytes_copy(&user, store_raw, sizeof user);
+    } else if (n == (int)sizeof(user_v1_t) && u1->magic == USER_MAGIC && u1->count == DRONE_COUNT_V1) {
+        user.used = u1->used;            /* the first version's user presets, moved on */
+        for (i = 0; i < NUSER; i++)
+            patch_from_v1(&user.slot[i], &u1->slot[i]);
     }
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) == (int)sizeof set && set.magic == SET_MAGIC &&
-        set.count == DP_COUNT) {
+    user.magic = USER_MAGIC;
+    user.count = DP_COUNT;
+
+    n = plat_store_load(OBJ_SETTINGS, store_raw, sizeof store_raw);
+    if (n == (int)sizeof(settings_v1_t) && s1->magic == SET_MAGIC && s1->count == DRONE_COUNT_V1) {
+        set.magic = SET_MAGIC;           /* the first version's sound, moved on */
+        set.count = DP_COUNT;
+        set.preset = s1->preset;
+        set.max_layers = s1->max_layers;
+        patch_from_v1(&set.p, &s1->p);
+        n = (int)sizeof set;
+    } else if (n == (int)sizeof set) {
+        bytes_copy(&set, store_raw, sizeof set);
+    }
+    if (n == (int)sizeof set && set.magic == SET_MAGIC && set.count == DP_COUNT) {
         patch_apply(&set.p);
         drone_set_param(eng, DP_POWER, set.p.v[DP_POWER]);
         cur_preset = set.preset < npresets() ? set.preset : 0;
@@ -436,7 +493,8 @@ static const page_t PG_VOICE[5] = {
     {"VOICE", {CUR(DV_VOWEL_ON), CUR(DV_LOWS), DP_VOICE_SIZE, DP_BREATH}},
 };
 static const page_t PG_LFO = {"LFO", {DP_LFO_SHAPE, DP_LFO_SPEED, DP_LFO_DEPTH, DP_SPEED}};
-static const page_t PG_FX = {"FX", {VA(DV_CHORUS), VB(DV_CHORUS), DP_REVERB, DP_REV_DECAY}};
+static const page_t PG_FX[2] = {{"FX", {VA(DV_CHORUS), VB(DV_CHORUS), DP_REVERB, DP_REV_DECAY}},
+                                {"SPACE", {VA(DV_STEREO), VB(DV_STEREO), DP_SHIMMER, DP_WIDTH}}};
 static const page_t PG_SCALE = {"SCALE", {DP_KEY, DP_SCALE, DP_TUNE_REF, DP_JUST}};
 
 /* the GLOBAL list: parameters, then the CPU guard's ceiling (-1) and the load (-2, shown only) */
@@ -445,7 +503,7 @@ static const int16_t GLOBAL_ROWS[] = {DP_GLIDE, DP_SPEED, DP_WIDTH, DP_VOLUME, D
 #define NGLOBAL ((int)(sizeof GLOBAL_ROWS / sizeof GLOBAL_ROWS[0]))
 
 static struct {
-    int sec, part, vpage[2];
+    int sec, part, vpage[2], fxpage;
     int glob;                            /* GLOBAL: the row */
     int save_slot, save_cur;             /* SAVE: the slot, the cursor in the name */
     char save_name[NAME_LEN];
@@ -473,7 +531,7 @@ static const page_t *cur_page(void)
     switch (ui.sec) {
     case SEC_VOICE: return &PG_VOICE[ui.vpage[ui.part]];
     case SEC_LFO: return &PG_LFO;
-    case SEC_FX: return &PG_FX;
+    case SEC_FX: return &PG_FX[ui.fxpage];
     case SEC_SCALE: return &PG_SCALE;
     default: return &PG_HOME;
     }
@@ -785,8 +843,11 @@ static void input(void)
         ui.vpage[1] = 3;
         go(SEC_VOICE);
     }
-    if (pressed >> B_FX & 1u)
+    if (pressed >> B_FX & 1u) {
+        if (ui.sec == SEC_FX)            /* FX again: the other page */
+            ui.fxpage ^= 1;
         go(SEC_FX);
+    }
     if (pressed >> B_SEL & 1u)
         go(SEC_SCALE);
     if (pressed >> B_GLO & 1u)
@@ -837,6 +898,9 @@ static void input(void)
             } else if (ui.sec == SEC_GLOBAL) {
                 ui.glob = clamp(ui.glob + (int)e, 0, NGLOBAL - 1);
                 ui.disp = ui.deck = 1;
+            } else if (ui.sec == SEC_FX) {
+                ui.fxpage = ((ui.fxpage + (int)e) % 2 + 2) % 2;
+                redraw_all();
             } else if (ui.sec == SEC_SAVE) {
                 save_turn(0, (int)e);
             }
@@ -979,8 +1043,8 @@ static void draw_top(void)
     } else if (ui.sec == SEC_HOME) {
         text_c(120, 33, &FONT_XS, cur_name, K_GRAY);
     } else if (ui.sec == SEC_FX) {
-        static const char *const NAMES[2] = {"CHORUS", "REVERB"};
-        pills(NAMES, 2, 1, c);
+        static const char *const NAMES[2] = {"CHORUS + REVERB", "SPACE"};
+        pills(NAMES, 2, ui.fxpage, c);
     } else if (ui.sec == SEC_SCALE) {
         static const char *const NAMES[2] = {"EQUAL", "JUST"};
         pills(NAMES, 2, pget(DP_JUST) > 0.5f, c);
@@ -1272,6 +1336,36 @@ static void pic_fx(void)
     cv_rect(10, 85, (int32_t)(ui.meter_r * 220.0f), 7, K_B);
 }
 
+/* SPACE: where every oscillator sits, left to right, low to high, as loud as it sounds */
+static float osc_p[32];
+static void pic_space(void)
+{
+    int v, i;
+    cv_rect(120, 6, 1, DISP_H - 12, K_LINE);
+    cv_text(10, 6, &FONT_XS, "L", K_DIM);
+    cv_text(224, 6, &FONT_XS, "R", K_DIM);
+    for (v = 0; v < 2; v++) {
+        drone_get_osc_state(eng, v, osc_m, osc_g, osc_c);
+        drone_get_osc_pan(eng, v, osc_p);
+        for (i = 0; i < DRONE_OSC_PER_VOICE; i++) {
+            float g = osc_g[i] > 1.0f ? 1.0f : osc_g[i];
+            int32_t x, y;
+            if (g < 0.03f)
+                continue;
+            x = 120 + (int32_t)(osc_p[i] * 104.0f);
+            y = DISP_H - 10 - (int32_t)((osc_m[i] - 24.0f) * (float)(DISP_H - 20) / 72.0f);
+            disc(x, y, 1 + (int32_t)(g * 3.0f), v ? K_B : K_A);
+        }
+    }
+    {                                    /* the shimmer: octaves rising above */
+        float sh = pget(DP_SHIMMER);
+        int k;
+        for (k = 1; k <= 3; k++)
+            if (sh > 0.25f * (float)k - 0.2f)
+                cv_rect(120 - 30 * k, 10 + 6 * (3 - k), 60 * k, 1, RGB(120, 96, 150));
+    }
+}
+
 static void pic_scale(void)
 {
     static const int WHITE[7] = {0, 2, 4, 5, 7, 9, 11}, BLACK[5] = {1, 3, 6, 8, 10};
@@ -1405,7 +1499,12 @@ static void draw_disp(void)
         }
         break;
     case SEC_LFO: pic_lfo(); break;
-    case SEC_FX: pic_fx(); break;
+    case SEC_FX:
+        if (ui.fxpage)
+            pic_space();
+        else
+            pic_fx();
+        break;
     case SEC_SCALE: pic_scale(); break;
     case SEC_GLOBAL: pic_global(); break;
     case SEC_SAVE: pic_save(); break;
@@ -1675,6 +1774,10 @@ int app_expect(const char *what, int *got)
         *got = ival(drone_get_mod(eng, VA(DV_LPF)) * 100.0f);
     else if (!strcmp(what, "chorus_a"))
         *got = ival(pget(VA(DV_CHORUS)) * 100.0f);
+    else if (!strcmp(what, "fxpage"))
+        *got = ui.fxpage;
+    else if (!strcmp(what, "stereo_b"))
+        *got = ival(pget(VB(DV_STEREO)) * 100.0f);
     else if (!strcmp(what, "user_used"))
         *got = (int)user.used;
     else

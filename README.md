@@ -4,7 +4,11 @@ A two-voice drone synth based on page 3 of `Drone synth.pdf`. It runs as a macOS
 
 - **Voice A ("continuous swarm")**: up to 30 band-limited wavetable oscillators (5 chord tones × 6 swarm layers). Then a 24 dB low-pass filter, drive, volume and chorus.
 - **Voice B ("choir")**: the same oscillators. Each singer has its own vibrato and pitch drift. The voice runs through three "singers", each with a bank of 5 formant filters, and morphs between two vowels. A lows bypass, a low-pass filter, drive, volume and chorus follow.
-- **Master**: an 8-line FDN reverb, volume and a limiter.
+- **Space**:
+  - **STEREO**, per voice: each oscillator gets its own place in the stereo field. The layers fan out, the chord tones sit apart, and every singer drifts slowly.
+  - **WIDTH**: mid/side width of the whole sound.
+  - **SHIMMER**: the reverb feeds its own output back an octave up, so it rises in octaves as it rings.
+- **Master**: an 8-line FDN reverb with shimmer, volume and a limiter.
 
 | Path | What |
 | --- | --- |
@@ -50,7 +54,9 @@ python3 tools/build.py ../fm1               # the firmware package: fm1/build/dr
 python3 tools/fm1_install.py ../fm1/build/dronesynth.fwsc
 ```
 
-The last build used 139 of 581 KB of flash, 35 of 96 KB of `.data`/`.bss`, and 311 of 336 KB of the RAM pool.
+The last build used 141 of 581 KB of flash, 39 of 96 KB of `.data`/`.bss`, and 319 of 336 KB of the RAM pool.
+
+Sounds saved by an earlier version, on the FM-1 and in the macOS app, are moved into the current parameter layout when they load. New parameters get Init's values (`drone_migrate` in the core).
 
 M-VAVE's own firmware can be put back the same way, with fm1-base's web installer or `fm1_install.py`.
 
@@ -62,7 +68,7 @@ M-VAVE's own firmware can be put back the same way, with fm1-base's web installe
 | EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE. |
 | ENV | Goes straight to voice B's VOWEL page. |
 | LFO | The LFO: shape, speed, depth and motion. To route the LFO, hold LFO and turn any knob: the knob turns how far the LFO moves it. |
-| FX | Chorus A, chorus B, reverb and decay. |
+| FX | Chorus A, chorus B, reverb and decay. Press FX again, or turn SELECT, for SPACE: STEREO A, STEREO B, SHIMMER and WIDTH, with a map of where each oscillator sits. |
 | SEL | Key, scale, A4 tuning and just intonation. |
 | GLO | The global list: glide, motion, width, volume, voice size, breath, tuning, lows, the CPU guard's swarm layers, and the CPU load. |
 | SAVE | Saves to one of 8 user slots. SELECT or K1 picks the slot, K2 moves the cursor, K3 changes the letter. Press SAVE again to save. |
@@ -99,6 +105,7 @@ Raise the vowel **RES** to make the overtones come through.
 
 ```bash
 clang -O2 -Icore/include tools/render_test.c core/dronedsp.c core/drone_presets.c -o /tmp/render_test && /tmp/render_test
+clang -O2 -Icore/include tools/space_test.c core/dronedsp.c core/drone_presets.c -o /tmp/space_test && /tmp/space_test
 clang -O2 -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_presets.c -o /tmp/spectrum_test && /tmp/spectrum_test
 clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include -Ifm1 -Icore/include \
   tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o /tmp/fm1_smoke && /tmp/fm1_smoke

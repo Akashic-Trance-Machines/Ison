@@ -112,7 +112,7 @@ static float d_atan(float x)
 #define NTONES 5
 #define NUNI DRONE_MAX_LAYERS
 #define NOSC (NTONES * NUNI)
-#define NBUS 3
+#define NBUS 2     // left and right "singers", each through its own vowel bank
 #define NFORM DRONE_NUM_FORMANTS
 #define CTRL 32
 #define RV_N 8
@@ -201,8 +201,10 @@ static const float VOW_BW[DRONE_NUM_VOWELS][NFORM] = {
 static const float DET_U[NUNI] = {0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 0.25f};
 static const float W_U[NUNI] = {0.0f, -1.0f, 1.0f, 2.0f, -2.0f, 1.5f};
 static const float W_T[NTONES] = {0.0f, 1.0f, 0.0f, 1.0f, 1.5f};
-static const int BUS_U[NUNI] = {1, 0, 2, 0, 2, 1};
-static const float BUS_SIZE[NBUS] = {0.95f, 1.0f, 1.06f};
+static const float BUS_SIZE[NBUS] = {0.96f, 1.05f};
+// Stereo places (DV_STEREO scales them): the layers fan out, the chord tones sit apart.
+static const float PAN_U[NUNI] = {0.0f, -0.9f, 0.9f, -0.45f, 0.45f, -0.7f};
+static const float PAN_T[NTONES] = {0.0f, 0.35f, -0.35f, 0.6f, -0.6f};
 
 // Reverb geometry (seconds).
 static const float RV_LEN[RV_N] = {0.0323f, 0.0403f, 0.0503f, 0.0598f, 0.0728f, 0.0854f, 0.0989f, 0.1120f};
@@ -211,6 +213,8 @@ static const float RV_MOD_HZ[4] = {0.11f, 0.17f, 0.23f, 0.31f};
 #define RV_MOD_S 0.0007f
 #define PRE_S 0.02f
 #define CH_MAX_S 0.024f
+#define SH_WIN_S 0.04f     // shimmer: the pitch shifter's window
+#define SH_BUF_S 0.045f
 
 // ---------------------------------------------------------------------------
 // Random
@@ -252,8 +256,8 @@ typedef struct {
     uint32_t phase, inc;
     int active, key, semis, shift, level;
     float env, glideRand, att;
-    float gPrev, dispGain, dispCents, dispMidi;
-    Wander w1, w2, w3;
+    float gPrevL, gPrevR, dispGain, dispCents, dispMidi, dispPan;
+    Wander w1, w2, w3, w4;
     float vibPh, vibRate;
     uint32_t rng;
 } Osc;
@@ -281,6 +285,10 @@ typedef struct {
     int preLen, preIdx;
     float modPh[4], modInc[4], modDepth;
     float damp, outGain;
+    // shimmer: the reverb's output an octave up, fed back into its input
+    float *sh;
+    int shSize, shW;
+    float shPh, shInc, shWin, shPrev, shLp;
 } Reverb;
 
 enum { BANK_READY = 0, BANK_FADING, BANK_BUILD };
@@ -513,6 +521,24 @@ static void build_frame(int16_t *bank, float *frameGain, int table, int f, float
     frameGain[f] = peak / 32767.0f;
 }
 
+int drone_migrate(const float *in, int n, float *out, int mods)
+{
+    float dv[DP_COUNT], dm[DP_COUNT];
+    if (n == DP_COUNT) {
+        memcpy(out, in, sizeof(float) * DP_COUNT);
+        return 1;
+    }
+    if (n != DRONE_COUNT_V1) return 0;
+    // v1: 16 globals (DP_KEY..DP_POWER), then two voices of 19 (DV_CHORD..DV_LOWS);
+    // since then DP_SHIMMER and DV_STEREO came, each after the last of its kind
+    drone_preset_get(0, dv, dm);
+    for (int i = 0; i < DP_COUNT; i++) out[i] = mods ? 0.0f : dv[i];
+    for (int i = 0; i < 16; i++) out[i] = in[i];
+    for (int v = 0; v < 2; v++)
+        for (int d = 0; d < 19; d++) out[DP_VOICE_BASE + v * DV_COUNT + d] = in[16 + v * 19 + d];
+    return 1;
+}
+
 int drone_idle(DroneEngine *e, int maxFrames)
 {
     int busy = 0;
@@ -599,6 +625,7 @@ static int rv_line_size(int i, float sr) { return (int)(RV_LEN[i] * sr + RV_MOD_
 static int ap_size(int c, int a, float sr) { return (int)(AP_LEN[c][a] * sr) | 1; }
 static int pre_size(float sr) { return (int)(PRE_S * sr) + 1; }
 static int ch_size(float sr) { return (int)(CH_MAX_S * sr) + 4; }
+static int sh_size(float sr) { return (int)(SH_BUF_S * sr) + 4; }
 
 static size_t audio_bytes(float sr)
 {
@@ -609,6 +636,7 @@ static size_t audio_bytes(float sr)
         for (int a = 0; a < 4; a++) n += align8(sizeof(float) * (size_t)ap_size(c, a, sr));
         n += align8(sizeof(float) * (size_t)pre_size(sr));
     }
+    n += align8(sizeof(float) * (size_t)sh_size(sr));
     return n;
 }
 
@@ -666,6 +694,8 @@ static void init_audio(DroneEngine *e, float sr)
             o->w2.target = frands(&o->rng);
             o->w3.target = frands(&o->rng);
             o->w2.v = o->w2.v2 = frands(&o->rng) * 0.5f;
+            o->w4.target = frands(&o->rng);
+            o->w4.v = o->w4.v2 = frands(&o->rng) * 0.5f;
         }
         Chorus *ch = &v->ch;
         ch->size = ch_size(sr);
@@ -700,6 +730,10 @@ static void init_audio(DroneEngine *e, float sr)
     r->modDepth = RV_MOD_S * sr;
     r->damp = 1.0f - D_EXP(-TWO_PI_F * 5500.0f / sr);
     r->outGain = 0.1f;
+    r->shSize = sh_size(sr);
+    r->sh = (float *)arena_take(&a, sizeof(float) * (size_t)r->shSize);
+    r->shWin = SH_WIN_S * sr;
+    r->shInc = 1.0f / r->shWin;
 }
 
 DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float sampleRate)
@@ -804,6 +838,12 @@ int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gai
         cents[i] = v->osc[i].dispCents;
     }
     return NOSC;
+}
+
+void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan)
+{
+    const Voice *v = &e->voice[voice & 1];
+    for (int i = 0; i < NOSC; i++) pan[i] = v->osc[i].dispPan;
 }
 
 void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, float *q)
@@ -1022,17 +1062,25 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
 
     // ---- oscillators ------------------------------------------------------
     float posBase = S[DV_POS];
+    float stereo = S[DV_STEREO];
     for (int i = 0; i < NOSC; i++) {
         Osc *o = &v->osc[i];
         int t = i / NUNI, u = i % NUNI;
         float w1 = wander_tick(&o->w1, &o->rng, dt, 0.6f * rateMul);
         float w2 = wander_tick(&o->w2, &o->rng, dt, 0.15f * rateMul);
         float w3 = wander_tick(&o->w3, &o->rng, dt, 0.3f * rateMul);
+        float w4 = wander_tick(&o->w4, &o->rng, dt, 0.08f * rateMul);
         float g1 = gt[i] * v->norm * wg1;
+        // its place in the stereo field, drifting slowly; equal-power (approximated without trig)
+        float pan = clampf(stereo * (PAN_U[u] + PAN_T[t] * (u == 0 ? 1.0f : 0.4f) + 0.3f * w4), -1.0f, 1.0f);
+        float pw = 0.5f * (1.0f + 0.4142f * (1.0f - pan * pan));
+        float gl1 = g1 * (1.0f - pan) * pw, gr1 = g1 * (1.0f + pan) * pw;
         o->dispGain = gt[i];
-        if (!o->active || !play || (g1 < 1e-5f && o->gPrev < 1e-5f)) {
+        o->dispPan = pan;
+        if (!o->active || !play || (g1 < 1e-5f && o->gPrevL + o->gPrevR < 1e-5f)) {
             o->phase += o->inc * (uint32_t)n;
-            o->gPrev = g1;
+            o->gPrevL = gl1;
+            o->gPrevR = gr1;
             continue;
         }
         float sgn = (t & 1) ? -1.0f : 1.0f;
@@ -1066,9 +1114,10 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         float fr = fp - (float)fa;
         float ka = v->frameGain[fa] * (1.0f - fr), kb = v->frameGain[fa + 1] * fr;
 
-        float *dst = bus[(t + BUS_U[u]) % NBUS];
+        float *dl = bus[0], *dr = bus[1];
         uint32_t ph = o->phase, inc = o->inc;
-        float g = o->gPrev, gStep = (g1 - o->gPrev) * invN;
+        float gl = o->gPrevL, glStep = (gl1 - gl) * invN;
+        float gr = o->gPrevR, grStep = (gr1 - gr) * invN;
         const int L = o->level;
         const int bits = LV_BITS[L], shift = 32 - bits;
         const int16_t *A = v->bank + fa * FRAME_LEN + LV_OFF[L];
@@ -1079,12 +1128,16 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
             float a0 = (float)A[idx], b0 = (float)B[idx];
             float ya = a0 + f * ((float)A[idx + 1] - a0);
             float yb = b0 + f * ((float)B[idx + 1] - b0);
-            dst[s] += (ya * ka + yb * kb) * g;
-            g += gStep;
+            float y = ya * ka + yb * kb;
+            dl[s] += y * gl;
+            dr[s] += y * gr;
+            gl += glStep;
+            gr += grStep;
             ph += inc;
         }
         o->phase = ph;
-        o->gPrev = g1;
+        o->gPrevL = gl1;
+        o->gPrevR = gr1;
     }
 
     // ---- vowel bank -------------------------------------------------------
@@ -1131,7 +1184,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
                 svf_set(&v->form[b][f], hz, q, sr);
                 // normalised band-pass (k * v1); alternating sign avoids notches between formants
                 fg[f] = amp / q * ((f & 1) ? -1.0f : 1.0f);
-                if (b == 1) {
+                if (b == 0) {
                     v->dispF[f] = hz;
                     v->dispA[f] = amp;
                     v->dispQ[f] = q;
@@ -1173,13 +1226,13 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
     }
 
     // ---- stereo, low-pass, drive, volume ----------------------------------
-    float width = e->sm[DP_WIDTH];
-    float thL = 0.25f * PI_F * (1.0f - width), thR = 0.25f * PI_F * (1.0f + width);
-    float pl0 = D_COS(thL), pr0 = D_SIN(thL), pl2 = D_COS(thR), pr2 = D_SIN(thR);
+    // mid / side: WIDTH 0 mono, 0.7 as the oscillators were placed, 1 wider still
+    float side = e->sm[DP_WIDTH] * 1.43f;
     float sl[CTRL], srr[CTRL];
     for (int s = 0; s < n; s++) {
-        sl[s] = bus[0][s] * pl0 + bus[1][s] * 0.7071f + bus[2][s] * pl2;
-        srr[s] = bus[0][s] * pr0 + bus[1][s] * 0.7071f + bus[2][s] * pr2;
+        float mid = 0.5f * (bus[0][s] + bus[1][s]), dif = 0.5f * (bus[0][s] - bus[1][s]) * side;
+        sl[s] = mid + dif;
+        srr[s] = mid - dif;
     }
 
     float fc = 30.0f * D_EXP2(S[DV_LPF] * 9.4f);
@@ -1270,8 +1323,10 @@ static void reverb_tick(Reverb *r, float decayParam, float sr)
     r->outGain = 0.42f * D_SQRT(1.0f - g2 > 1e-5f ? 1.0f - g2 : 1e-5f);
 }
 
-static void reverb_process(Reverb *r, const float *inL, const float *inR, float *outL, float *outR, int n)
+static void reverb_process(Reverb *r, const float *inL, const float *inR, float *outL, float *outR, int n,
+                           float shimmer)
 {
+    const float shGain = shimmer * 6.5f;
     for (int s = 0; s < n; s++) {
         float x[2];
         x[0] = r->pre[0][r->preIdx];
@@ -1279,6 +1334,24 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
         r->pre[0][r->preIdx] = inL[s];
         r->pre[1][r->preIdx] = inR[s];
         if (++r->preIdx >= r->preLen) r->preIdx = 0;
+
+        // shimmer: the last output an octave up (a delay read at twice the speed, two windows
+        // half a cycle apart), its lows taken out, fed back in; rises in octaves as it rings
+        r->sh[r->shW] = r->shPrev;
+        if (shGain > 0.0f) {
+            float p1 = r->shPh, p2 = p1 + 0.5f;
+            if (p2 >= 1.0f) p2 -= 1.0f;
+            float w1 = 1.0f - D_FABS(2.0f * p1 - 1.0f), w2 = 1.0f - D_FABS(2.0f * p2 - 1.0f);
+            float y = rd(r->sh, r->shSize, r->shW, 2.0f + (1.0f - p1) * r->shWin) * w1 +
+                      rd(r->sh, r->shSize, r->shW, 2.0f + (1.0f - p2) * r->shWin) * w2;
+            r->shLp += (y - r->shLp) * 0.03f;
+            y = D_TANH((y - r->shLp) * shGain);
+            x[0] += y;
+            x[1] += y;
+        }
+        r->shPh += r->shInc;
+        if (r->shPh >= 1.0f) r->shPh -= 1.0f;
+        if (++r->shW >= r->shSize) r->shW = 0;
 
         for (int c = 0; c < 2; c++) {
             float y = x[c];
@@ -1317,6 +1390,7 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
 
         outL[s] = (d[0] - d[2] + d[4] - d[6]) * r->outGain;
         outR[s] = (d[1] - d[3] + d[5] - d[7]) * r->outGain;
+        r->shPrev = 0.5f * (outL[s] + outR[s]);
     }
 }
 
@@ -1351,7 +1425,7 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
         voice_render(e, &e->voice[1], 1, n, dt, ml, mr);
 
         reverb_tick(&e->rev, e->sm[DP_REV_DECAY], sr);
-        reverb_process(&e->rev, ml, mr, wl, wr, n);
+        reverb_process(&e->rev, ml, mr, wl, wr, n, e->sm[DP_SHIMMER]);
 
         float rv = e->sm[DP_REVERB];
         float dryG = D_COS(rv * 0.4f * PI_F), wetG = D_SIN(rv * 0.5f * PI_F) * 1.3f;

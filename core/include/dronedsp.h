@@ -38,8 +38,9 @@ enum {
     DP_REV_DECAY,   // 0..1
     DP_VOICE_SIZE,  // 0..1 formant shift (0.5 = neutral)
     DP_BREATH,      // 0..1
-    DP_WIDTH,       // 0..1
+    DP_WIDTH,       // 0..1 mid/side width of the whole sound
     DP_POWER,       // 0/1
+    DP_SHIMMER,     // 0..1 octave-up feedback inside the reverb
     DP_VOICE_BASE
 };
 
@@ -64,10 +65,14 @@ enum {
     DV_VMIX,
     DV_VRES,
     DV_LOWS,        // 0..1 crossover 20..500 Hz: lows bypass the vowel bank
+    DV_STEREO,      // 0..1 each oscillator its own place in the stereo field, drifting slowly
     DV_COUNT
 };
 
 enum { DP_COUNT = DP_VOICE_BASE + 2 * DV_COUNT };
+
+// Parameter sets saved by earlier versions (their count), which drone_migrate reads.
+#define DRONE_COUNT_V1 54
 
 typedef struct DroneEngine DroneEngine;
 
@@ -122,6 +127,8 @@ float drone_get_peak(DroneEngine *e);             // output peak since the last 
 void drone_get_voice_wave(const DroneEngine *e, int voice, float pos, float *out, int n);
 // Per-oscillator state of a voice: midi note, gain (0..1), detune in cents. Returns the count.
 int drone_get_osc_state(const DroneEngine *e, int voice, float *midi, float *gain, float *cents);
+// Per-oscillator stereo position of a voice, -1 (left) .. 1 (right).
+void drone_get_osc_pan(const DroneEngine *e, int voice, float *pan);
 // Current formants of a voice (centre singer).
 void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, float *q);
 // Semitone offsets (from the key) of a chord in a scale. Returns the note count.
@@ -133,6 +140,10 @@ int drone_preset_count(void);
 const char *drone_preset_name(int i);
 // Fills DP_COUNT values and DP_COUNT LFO amounts.
 void drone_preset_get(int i, float *values, float *mods);
+// A saved set of n values (mods = 0) or LFO amounts (mods = 1) in this version's layout (DP_COUNT):
+// the same count is copied, an earlier version's (DRONE_COUNT_V1) is moved and its new parameters
+// get Init's values. Returns 0 for a count it does not know.
+int drone_migrate(const float *in, int n, float *out, int mods);
 
 #ifdef __cplusplus
 }

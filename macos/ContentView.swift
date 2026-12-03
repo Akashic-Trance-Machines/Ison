@@ -141,12 +141,13 @@ struct VoiceColumn: View {
             }
 
             // chord sits on the inner side, flutter on the outer side (as in the sketch)
-            HStack(alignment: .center, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
                 let chord = Knob(id: ids.chord, label: "CHORD", size: 50, tint: tint) { Names.idx(Names.chords, $0) }
                 let flutter = Knob(id: ids.flutter, label: "FLUTTER", size: 28, tint: tint)
-                let oct = Knob(id: ids.oct, label: "OCT", size: 32, tint: tint, format: Names.oct)
-                let spread = Knob(id: ids.spread, label: "SPREAD", size: 32, tint: tint)
-                if voice == 0 { flutter; oct; spread; chord } else { chord; oct; spread; flutter }
+                let oct = Knob(id: ids.oct, label: "OCT", size: 30, tint: tint, format: Names.oct)
+                let spread = Knob(id: ids.spread, label: "SPREAD", size: 30, tint: tint)
+                let stereo = Knob(id: ids.stereo, label: "STEREO", size: 30, tint: tint)
+                if voice == 0 { flutter; stereo; oct; spread; chord } else { chord; oct; spread; stereo; flutter }
             }
 
             HStack(spacing: 8) {
@@ -203,52 +204,30 @@ struct CenterColumn: View {
     }
 }
 
-struct Triangle: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.midX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
 struct LFOPod: View {
     @EnvironmentObject var m: SynthModel
 
     var body: some View {
-        ZStack {
-            Triangle()
-                .fill(Theme.panel)
-                .overlay(Triangle().stroke(Theme.stroke, style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
-                .frame(width: 300, height: 132)
-                .offset(y: 2)
-            VStack(spacing: -12) {
-                Knob(id: PID.lfoShape, label: "LFO", size: 34, tint: Theme.lfo) { Names.idx(Names.lfoShapes, $0) }
-                HStack(alignment: .bottom, spacing: 8) {
-                    Knob(id: PID.lfoSpeed, label: "SPEED", size: 36, tint: Theme.lfo, format: Names.lfoRate)
-                    LFOScope(trace: m.lfoTrace)
-                        .frame(width: 84, height: 38)
-                        .padding(.bottom, 24)
-                    Knob(id: PID.lfoDepth, label: "DEPTH", size: 36, tint: Theme.lfo)
+        Pod(padding: 10, spacing: 12) {
+            Knob(id: PID.lfoShape, label: "LFO", size: 36, tint: Theme.lfo) { Names.idx(Names.lfoShapes, $0) }
+            Knob(id: PID.lfoSpeed, label: "SPEED", size: 36, tint: Theme.lfo, format: Names.lfoRate)
+            VStack(spacing: 6) {
+                LFOScope(trace: m.lfoTrace)
+                    .frame(width: 84, height: 40)
+                Button { m.lfoAssign.toggle() } label: {
+                    Text(m.lfoAssign ? "ASSIGNING" : "ASSIGN")
+                        .font(.system(size: 8, weight: .heavy))
+                        .tracking(1)
+                        .foregroundColor(m.lfoAssign ? .black : Theme.lfo)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(m.lfoAssign ? Theme.lfo : Theme.lfo.opacity(0.12)))
                 }
+                .buttonStyle(.plain)
+                .help("While on, dragging any knob sets how far the LFO moves it. Same as ⌥-drag.")
             }
-            .offset(y: 6)
-            Button { m.lfoAssign.toggle() } label: {
-                Text(m.lfoAssign ? "ASSIGNING" : "ASSIGN")
-                    .font(.system(size: 8, weight: .heavy))
-                    .tracking(1)
-                    .foregroundColor(m.lfoAssign ? .black : Theme.lfo)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(m.lfoAssign ? Theme.lfo : Theme.lfo.opacity(0.12)))
-            }
-            .buttonStyle(.plain)
-            .help("While on, dragging any knob sets how far the LFO moves it. Same as ⌥-drag.")
-            .offset(x: 132, y: -50)
+            Knob(id: PID.lfoDepth, label: "DEPTH", size: 36, tint: Theme.lfo)
         }
-        .frame(width: Layout.center, height: 140)
     }
 }
 
@@ -265,8 +244,9 @@ struct BottomBar: View {
             }
             .frame(width: Layout.side)
 
-            HStack(spacing: 34) {
+            HStack(spacing: 22) {
                 Knob(id: PID.reverb, label: "REVERB", size: 38)
+                Knob(id: PID.shimmer, label: "SHIMMER", size: 38)
                 Knob(id: PID.volume, label: "VOLUME", size: 48)
                 Knob(id: PID.speed, label: "SPEED", size: 38)
             }
