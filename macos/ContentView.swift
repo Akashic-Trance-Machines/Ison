@@ -76,6 +76,7 @@ struct TopBar: View {
                 Text(m.link.message).font(Theme.label(10, .semibold)).foregroundColor(Theme.dim).lineLimit(1)
             }
             FM1Badge()
+            MacSoundButton()
 
             Button { m.dark.toggle() } label: {
                 Image(systemName: m.dark ? "sun.max" : "moon")
@@ -198,6 +199,27 @@ final class NameAsk: ObservableObject {
     func start(_ n: String) {
         name = n
         shown = true
+    }
+}
+
+/// The Mac's own sound while the FM-1 is linked: on, or silent (the FM-1 plays it).
+struct MacSoundButton: View {
+    @EnvironmentObject var m: SynthModel
+
+    var body: some View {
+        let silent = m.muteWhenLinked, now = m.macMuted
+        Button { m.muteWhenLinked.toggle() } label: {
+            Image(systemName: silent ? "speaker.slash" : "speaker.wave.2")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(now ? Theme.a : Theme.text)
+                .frame(width: 30, height: 26)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.p.module))
+        }
+        .buttonStyle(.plain)
+        .help(silent
+              ? (now ? "The Mac is silent: the FM-1 plays. Click: the Mac plays too"
+                     : "The Mac goes silent while the FM-1 is linked. Click: the Mac always plays")
+              : "The Mac plays while the FM-1 is linked too. Click: the Mac goes silent while linked")
     }
 }
 

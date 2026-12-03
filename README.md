@@ -57,6 +57,7 @@ Connect the FM-1 (running this firmware) to the Mac with a USB cable. The **FM-1
 
 - Once linked, the FM-1 takes the app's sound (moving there over the glide time).
 - From then on, every knob, LFO route and preset change in the app goes to the FM-1.
+- The speaker button beside the badge (or Settings) silences the Mac while the FM-1 is linked, the default. The app's pictures keep moving.
 - The FM-1's own KEY, SCALE and OCT turns (its keys, SEL, OCT−/OCT+, a MIDI note) come back to the app. POWER stays each one's own.
 - The link is SysEx over USB MIDI: `F0 7D 44 53 cmd … F7` (`fm1/app.c`, section "link"; `macos/FM1Link.swift`). The simulator script `fm1/tests/link.txt` tests it.
 

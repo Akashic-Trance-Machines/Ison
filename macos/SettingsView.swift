@@ -64,6 +64,13 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
+                    Text("FM-1").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
+                        .padding(.top, 6)
+                    Toggle("Link to the FM-1 over USB", isOn: Binding(get: { m.link.enabled }, set: { m.link.enabled = $0 }))
+                        .font(.system(size: 12, weight: .semibold))
+                    Toggle("Mac silent while the FM-1 is linked", isOn: $m.muteWhenLinked)
+                        .font(.system(size: 12, weight: .semibold))
+
                     Text("LFO").font(.system(size: 10, weight: .heavy)).foregroundColor(.secondary)
                         .padding(.top, 6)
                     Button("Clear all LFO routings") { m.clearMods() }

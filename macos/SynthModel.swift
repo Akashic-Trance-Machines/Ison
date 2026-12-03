@@ -267,6 +267,19 @@ final class SynthModel: ObservableObject {
     /// The FM-1 over USB MIDI (FM1Link.swift).
     let link = FM1Link()
     private var linkWatch: AnyCancellable?
+    /// The Mac silent while the FM-1 is linked (it plays the sound then).
+    @Published var muteWhenLinked: Bool {
+        didSet {
+            store.set(muteWhenLinked, forKey: "muteWhenLinked")
+            updateMute()
+        }
+    }
+    /// The Mac is silent now (linked, with muteWhenLinked on).
+    var macMuted: Bool { muteWhenLinked && link.enabled && link.state == .linked }
+
+    private func updateMute() {
+        if host?.muted != macMuted { host?.muted = macMuted }
+    }
     @Published var dark: Bool {
         didSet {
             ThemeStore.dark = dark
@@ -293,6 +306,7 @@ final class SynthModel: ObservableObject {
         let singers = max(1, min(Int(DRONE_MAX_LAYERS), saved.object(forKey: "voices") as? Int ?? Int(DRONE_DEFAULT_LAYERS)))
         dark = isDark
         voices = singers
+        muteWhenLinked = saved.object(forKey: "muteWhenLinked") as? Bool ?? true
         ThemeStore.dark = isDark
         drone_set_max_layers(dsp, Int32(singers))
 
@@ -312,7 +326,10 @@ final class SynthModel: ObservableObject {
             guard let self else { return }
             self.link.patch(values: self.values, mods: self.mods, name: self.presetName, play: true)
         }
-        linkWatch = link.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        linkWatch = link.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            DispatchQueue.main.async { self?.updateMute() } // (after the link's change has landed)
+        }
         link.start()
 
         // wavetable rebuilds (a voice's WAVE changed) happen here, never in the audio callback
