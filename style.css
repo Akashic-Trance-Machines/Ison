@@ -1,0 +1,145 @@
+/* Ison's site: the app's two themes. Dark is warm grey, light is desert; the page follows the computer's setting,
+   and the button in the bar flips it. Barlow (SIL OFL) comes from ../fonts, as fm1-base's pages load it. */
+@import url("fonts/fonts.css");
+
+:root {
+  --bg: #23211f; --panel: #2d2a27; --deck: #8f8778; --line: #3d3934; --text: #efe8dc; --dim: #a69d8f;
+  --a: #f0a456; --b: #7fd1c9; --lfo: #c39bff; --seq: #e8c35e; --fx: #ef8466;
+  --field: #1a1917; --shadow: 0 1px 0 rgba(255, 255, 255, .03), 0 12px 32px rgba(0, 0, 0, .35);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #efe5d2; --panel: #f7f0e2; --deck: #c9b48f; --line: #d8c8aa; --text: #3b2f24; --dim: #7a6a57;
+  --a: #c9612b; --b: #2f8c84; --lfo: #7e55c9; --seq: #b0841a; --fx: #c8553a;
+  --field: #fbf7ee; --shadow: 0 1px 0 rgba(255, 255, 255, .6), 0 12px 28px rgba(110, 80, 40, .16);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #efe5d2; --panel: #f7f0e2; --deck: #c9b48f; --line: #d8c8aa; --text: #3b2f24; --dim: #7a6a57;
+    --a: #c9612b; --b: #2f8c84; --lfo: #7e55c9; --seq: #b0841a; --fx: #c8553a;
+    --field: #fbf7ee; --shadow: 0 1px 0 rgba(255, 255, 255, .6), 0 12px 28px rgba(110, 80, 40, .16);
+    color-scheme: light;
+  }
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 400 17px/1.6 "Barlow", "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--b); text-underline-offset: 3px; }
+a:hover { color: var(--text); }
+:focus-visible { outline: 3px solid var(--b); outline-offset: 2px; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 12px; top: 12px; z-index: 10; background: var(--panel); padding: 6px 10px; }
+h1, h2, h3, .label, nav, .btn {
+  font-family: "Barlow Semi Condensed", "Barlow", sans-serif; letter-spacing: .02em;
+}
+h1, h2, h3 { line-height: 1.15; text-wrap: balance; }
+h2 { font-size: 1.9rem; margin: 0 0 .6rem; }
+h3 { font-size: 1.15rem; margin: 1.6rem 0 .4rem; text-transform: uppercase; letter-spacing: .06em; }
+p, li { max-width: 68ch; }
+code, kbd {
+  font: 600 .85em/1 "Barlow Semi Condensed", monospace; background: var(--field); border: 1px solid var(--line);
+  border-radius: 4px; padding: .12em .4em;
+}
+.label { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .14em; color: var(--dim); }
+
+/* the bar */
+.bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 18px;
+  padding: 10px clamp(16px, 4vw, 40px); background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+}
+.logo { font: 900 1.35rem/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; color: var(--text);
+        text-decoration: none; }
+.logo span { font-weight: 300; color: var(--dim); }
+nav { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; align-items: center; }
+nav a { color: var(--dim); text-decoration: none; font-weight: 700; font-size: .9rem; text-transform: uppercase;
+        letter-spacing: .1em; padding: 6px 10px; border-radius: 6px; }
+nav a:hover, nav a[aria-current="page"] { color: var(--text); background: var(--panel); }
+.theme { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+         width: 34px; height: 30px; cursor: pointer; font-size: 15px; }
+
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 40px); }
+section { padding: 56px 0; }
+section + section { border-top: 1px solid var(--line); }
+
+/* the hero */
+.hero { padding: 64px 0 40px; }
+.hero h1 { font-size: clamp(3.4rem, 9vw, 6.6rem); font-weight: 900; letter-spacing: .06em; margin: 0; }
+.hero h1 span { font-weight: 300; color: var(--dim); }
+.hero .lede { font-size: 1.25rem; max-width: 60ch; margin: .6rem 0 1.6rem; }
+.shot { margin: 32px 0 0; border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--line); }
+.shot img { display: block; width: 100%; height: auto; }
+.only-dark, .only-light { display: none; }
+:root:not([data-theme="light"]) .only-dark { display: block; }
+:root[data-theme="light"] .only-light { display: block; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .only-dark { display: none; }
+  :root:not([data-theme]) .only-light { display: block; }
+}
+
+/* buttons and cards */
+.btns { display: flex; flex-wrap: wrap; gap: 12px; }
+.btn {
+  display: inline-flex; flex-direction: column; gap: 2px; padding: 12px 18px; border-radius: 10px; min-width: 200px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--text); text-decoration: none;
+  box-shadow: var(--shadow);
+}
+.btn b { font-size: 1.1rem; text-transform: uppercase; letter-spacing: .08em; }
+.btn small { color: var(--dim); font-family: "Barlow", sans-serif; font-size: .9rem; letter-spacing: 0; }
+.btn.go { background: var(--b); border-color: var(--b); color: #14211f; }
+.btn.go small { color: #14211f; opacity: .75; }
+.btn:hover { transform: translateY(-1px); color: inherit; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 24px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 20px 8px;
+        box-shadow: var(--shadow); border-top: 3px solid var(--accent, var(--b)); }
+.card h3 { margin-top: 0; color: var(--accent, var(--b)); }
+.card p { font-size: .98rem; }
+.a { --accent: var(--a); } .b { --accent: var(--b); } .l { --accent: var(--lfo); } .s { --accent: var(--seq); }
+.f { --accent: var(--fx); }
+
+/* the emulator */
+.emu { margin-top: 20px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow);
+       background: #111; }
+.emu iframe { display: block; width: 100%; height: 760px; border: 0; }
+
+.steps { counter-reset: s; list-style: none; padding: 0; }
+.steps li { counter-increment: s; position: relative; padding-left: 44px; margin: 0 0 14px; }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%;
+                    background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center;
+                    font: 700 .95rem/1 "Barlow Semi Condensed", sans-serif; color: var(--b); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 32px; align-items: start; }
+.fm1 img { width: 100%; image-rendering: pixelated; border-radius: 10px; border: 1px solid var(--line); }
+
+/* the manual */
+.manual { display: grid; grid-template-columns: 240px 1fr; gap: 48px; padding: 40px 0 80px; }
+.toc { position: sticky; top: 72px; align-self: start; max-height: calc(100vh - 90px); overflow: auto; font-size: .95rem; }
+.toc ol { list-style: none; padding: 0; margin: 8px 0 0; }
+.toc li { margin: 2px 0; }
+.toc a { color: var(--dim); text-decoration: none; display: block; padding: 3px 8px; border-radius: 6px; }
+.toc a:hover { background: var(--panel); color: var(--text); }
+.manual article h2 { margin-top: 56px; padding-top: 12px; border-top: 2px solid var(--line); scroll-margin-top: 72px; }
+.manual article h2:first-of-type { margin-top: 0; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; font-size: .95rem; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 700 .8rem/1.2 "Barlow Semi Condensed", sans-serif; text-transform: uppercase; letter-spacing: .1em;
+     color: var(--dim); }
+td:first-child { font-family: "Barlow Semi Condensed", sans-serif; font-weight: 700; white-space: nowrap; }
+.note { background: var(--panel); border-left: 3px solid var(--seq); padding: 10px 14px; border-radius: 0 8px 8px 0; }
+figure { margin: 20px 0; }
+figure img { width: 100%; border-radius: 10px; border: 1px solid var(--line); }
+figcaption { color: var(--dim); font-size: .9rem; margin-top: 6px; }
+
+footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--dim); font-size: .92rem; }
+footer p { max-width: none; }
+
+@media (max-width: 820px) {
+  .manual { grid-template-columns: 1fr; }
+  .toc { position: static; max-height: none; }
+  .emu iframe { height: 620px; }
+}
