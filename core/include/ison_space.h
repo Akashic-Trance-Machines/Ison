@@ -49,8 +49,8 @@ const char *space_param_name(int model);   // the PARAM knob's name for a model:
 float space_time_seconds(int model, float time);
 float space_predelay_ms(int model, float predelay);
 
-// The input (mono: inR 0) through the reverb, ADDED to out (the drone's output, say); a soft knee keeps the sum under
-// full scale. n frames, any count.
+// The input (mono: inR 0) through the reverb, ADDED to out (the drone's output, say); a limiter keeps the sum under
+// full scale (a gain that moves, not a bent waveform). n frames, any count.
 void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL, float *outR, int n);
 // The input's peak after GAIN, and the reverb's, since the last call (for meters), 0..1+.
 float space_input_peak(IsonSpace *s);

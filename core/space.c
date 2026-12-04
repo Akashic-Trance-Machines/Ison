@@ -60,6 +60,7 @@ struct IsonSpace {
     float tiltL, tiltR;
     float inPeak, wetPeak;
     float hold;         // 0..1: HOLD faded in
+    float lim;          // the limiter's gain now
 };
 
 static const char *const MODEL_N[SPACE_NUM_MODELS] = {"ROOM", "HALL", "CHURCH", "PLATE", "SHIMMER", "SHIMMER 5TH",
@@ -76,6 +77,11 @@ static const float PRE_MS[SPACE_NUM_MODELS] = {0.0f, 8.0f, 35.0f, 0.0f, 10.0f, 1
 
 // the shimmer's pattern over the lines: one both outputs hear (+,-,+,- would cancel in their taps)
 static const float SH_SIGN[NL] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f};
+// how loud a held note comes back from each model at TIME 0 and TIME 1 (dB, measured), so that every model and TIME
+// gives it back about 3 dB under the note: a long tail builds up, and without this a loud flute pushed the sum over
+// full scale
+static const float HELD_DB0[SPACE_NUM_MODELS] = {-3.5f, -0.9f, -1.5f, -2.3f, 3.5f, 3.7f, 2.8f, 2.1f, -2.0f, -5.6f};
+static const float HELD_DB1[SPACE_NUM_MODELS] = {1.9f, 8.0f, 4.1f, 5.9f, 9.9f, 9.9f, 7.1f, 6.1f, 4.1f, -0.3f};
 static const float LINE_MS[NL] = {31.3f, 37.9f, 41.3f, 47.1f, 53.9f, 61.7f, 67.3f, 79.1f};
 static const float AP_MS[2][NAP] = {{4.77f, 3.59f, 12.73f, 9.31f}, {4.31f, 3.83f, 11.97f, 9.83f}};
 static const float BLOOM_MS[2][NAP] = {{89.3f, 131.7f, 173.1f, 211.9f}, {97.1f, 127.3f, 181.9f, 205.3f}};
@@ -182,6 +188,7 @@ IsonSpace *space_create(float maxRate, float rate)
     space_defaults(s->p);
     s->model = (int)s->p[SP_MODEL];
     s->fade = 1.0f;
+    s->lim = 1.0f;
     for (int k = 0; k < 2; k++) {
         s->shD[k][0] = 0.0f;
         s->shD[k][1] = 0.5f;
@@ -236,13 +243,6 @@ static float allpass(Ring *r, float x, uint32_t d, float g)
     return y - g * v;
 }
 
-static float knee(float x) // full scale kept, softly
-{
-    float a = fabsf(x);
-    if (a <= 0.9f) return x;
-    float y = 0.9f + 0.1f * tanhf((a - 0.9f) * 10.0f);
-    return x < 0.0f ? -y : y;
-}
 
 void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL, float *outR, int n)
 {
@@ -308,11 +308,15 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
     const float gainT = 4.0f * s->p[SP_GAIN] * s->p[SP_GAIN];
     const float mix = s->p[SP_MIX];
     const float dryT = on ? fminf(1.0f, 2.0f * (1.0f - mix)) : 1.0f;
-    const float wetT = fminf(1.0f, 2.0f * mix) * 0.55f;
+    const float heldDb = HELD_DB0[m] + (HELD_DB1[m] - HELD_DB0[m]) * s->p[SP_TIME];
+    const float wetT = fminf(1.0f, 2.0f * mix) * 0.55f * powf(10.0f, (-3.0f - heldDb) / 20.0f);
     const float holdT = s->p[SP_HOLD] > 0.5f ? 1.0f : 0.0f;
     const float sm = 1.0f - expf(-1.0f / (0.02f * sr));
     const float modStep = rate / sr;
     float inPeak = s->inPeak, wetPeak = s->wetPeak;
+    // the sum's limiter: it turns the level down at once where a peak would pass 0.9 and lets it back in 150 ms,
+    // a gain that moves, never a bent waveform (a bent one makes overtones: they rang like a shimmer)
+    const float limRel = 1.0f - expf(-1.0f / (0.15f * sr));
 
     for (int t = 0; t < n; t++) {
         s->gIn += (gainT - s->gIn) * sm;
@@ -457,8 +461,14 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         wr *= wg;
         float aw = fmaxf(fabsf(wl), fabsf(wr));
         if (aw > wetPeak) wetPeak = aw;
-        outL[t] = knee(outL[t] + xl * s->gDry + wl);
-        outR[t] = knee(outR[t] + xr * s->gDry + wr);
+        float yl = outL[t] + xl * s->gDry + wl, yr = outR[t] + xr * s->gDry + wr;
+        float pk = fmaxf(fabsf(yl), fabsf(yr)), want = pk > 0.9f ? 0.9f / pk : 1.0f;
+        if (want < s->lim) s->lim = want;
+        else s->lim += (want - s->lim) * limRel;
+        yl *= s->lim;
+        yr *= s->lim;
+        outL[t] = yl > 1.0f ? 1.0f : yl < -1.0f ? -1.0f : yl;
+        outR[t] = yr > 1.0f ? 1.0f : yr < -1.0f ? -1.0f : yr;
     }
     s->inPeak = inPeak;
     s->wetPeak = wetPeak;

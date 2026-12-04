@@ -98,7 +98,7 @@ int main(void)
             if (sec == 39) last = sqrtf(e / SR);
         }
         double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC / 40.0 * 100.0;
-        int ok = !bad && top < 0.9f && last > 1e-3f;   // under the soft knee (nothing piling up), still ringing in HOLD
+        int ok = !bad && top <= 0.901f && last > 1e-3f;   // under the limiter's 0.9, still ringing in HOLD
         printf("  %-12s peak %.2f, HOLD after 20 s %5.1f dB, %4.1f%% of one core  %s\n", space_model_name(m), top,
                20 * log10f(last + 1e-9f), cpu, ok ? "ok" : "FAIL");
         fails += !ok;
@@ -201,6 +201,60 @@ int main(void)
         printf("  %-12s 880 Hz at %+5.1f dB of 440 Hz  %s\n", space_model_name(m), db, ok ? "ok" : "FAIL");
         fails += !ok;
         space_destroy(s);
+    }
+    printf("levels: a held note comes back from every model and TIME at about -3 dB; a loud one (0.6) makes no overtones\n");
+    for (int m = 0; m < SPACE_NUM_MODELS; m++) {
+        float worst = -3.0f, h3 = -200;
+        for (int ti = 0; ti <= 2; ti++) {
+            IsonSpace *s = space_create(SR, SR);
+            space_set(s, SP_MODEL, m);
+            space_set(s, SP_MIX, 1.0f);
+            space_set(s, SP_TIME, ti * 0.5f);
+            settle(s);
+            double acc = 0, ain = 0;
+            for (int sec = 0; sec < 4; sec++) {
+                for (int i = 0; i < SR; i++) {
+                    il[i] = ir[i] = 0.05f * sinf(6.2831853f * 587.33f * (float)(sec * SR + i) / SR);
+                    ol[i] = orr[i] = 0;
+                }
+                space_process(s, il, ir, ol, orr, SR);
+                if (sec >= 2)
+                    for (int i = 0; i < SR; i++) { acc += 0.5 * (ol[i] * ol[i] + orr[i] * orr[i]); ain += il[i] * il[i]; }
+            }
+            float db = 10 * log10f((float)(acc / ain));
+            if (fabsf(db + 3.0f) > fabsf(worst + 3.0f)) worst = db;
+            space_destroy(s);
+        }
+        { // loud: 0.6, MIX 0.5, TIME 1: the 3rd harmonic against the note in the 3rd second
+            IsonSpace *s = space_create(SR, SR);
+            space_set(s, SP_MODEL, m);
+            space_set(s, SP_MIX, 0.5f);
+            space_set(s, SP_TIME, 1.0f);
+            settle(s);
+            for (int sec = 0; sec < 3; sec++) {
+                for (int i = 0; i < SR; i++) {
+                    il[i] = ir[i] = 0.6f * sinf(6.2831853f * 587.33f * (float)(sec * SR + i) / SR);
+                    ol[i] = orr[i] = 0;
+                }
+                space_process(s, il, ir, ol, orr, SR);
+            }
+            double g[2];
+            for (int k = 0; k < 2; k++) {
+                double w = 6.283185307 * 587.33 * (k ? 3 : 1) / SR, c = 2 * cos(w), s1 = 0, s2 = 0;
+                for (int i = 0; i < 16384; i++) {
+                    double h = 0.5 - 0.5 * cos(6.283185307 * i / 16384), s0 = ol[i] * h + c * s1 - s2;
+                    s2 = s1;
+                    s1 = s0;
+                }
+                g[k] = s1 * s1 + s2 * s2 - c * s1 * s2;
+            }
+            h3 = 10 * log10f((float)(g[1] / g[0]) + 1e-20f);
+            space_destroy(s);
+        }
+        int ok = fabsf(worst + 3.0f) < 3.0f && (h3 < -50.0f || m == SPACE_SHIMMER5); // (a 5th over the octave IS 3x: SHIMMER 5TH makes it)
+        printf("  %-12s held note at worst %+5.1f dB; loud note's 3rd harmonic %+6.1f dB  %s\n", space_model_name(m), worst,
+               h3, ok ? "ok" : "FAIL");
+        fails += !ok;
     }
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
