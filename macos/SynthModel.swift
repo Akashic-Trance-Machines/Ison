@@ -615,6 +615,9 @@ public final class SynthModel: ObservableObject {
     /// The reverb's level at the last look (for a second picture of it).
     var lastWet: Float = 0
 
+    /// The input's way to the output (the app): gaps, jumps, the input device's block size.
+    func inputStats() -> (dropouts: Int, skips: Int, block: Int)? { isPlugin ? nil : host?.inputStats() }
+
     // MARK: the app's own presets
 
     var isUserPreset: Bool { userPresets.contains { $0.name == presetName } }

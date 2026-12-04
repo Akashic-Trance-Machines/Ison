@@ -180,6 +180,12 @@ struct InputMeters: View {
                 }
                 ctx.draw(Text("IN").font(Theme.label(10, .heavy)).foregroundColor(Theme.b), at: CGPoint(x: 16, y: 12))
                 ctx.draw(Text("REVERB").font(Theme.label(10, .heavy)).foregroundColor(Theme.lfo(0)), at: CGPoint(x: 62, y: 12))
+                if m.inputOn, let st = m.inputStats() {
+                    let gaps = st.dropouts + st.skips
+                    ctx.draw(Text("BLOCK \(st.block) · \(gaps == 0 ? "NO GAPS" : "\(gaps) GAPS")")
+                                .font(Theme.label(9, .heavy)).foregroundColor(gaps == 0 ? Theme.dim : Theme.p.fx),
+                             at: CGPoint(x: size.width - 60, y: 12))
+                }
                 if (h.input.last ?? 0) > 0.95 {
                     ctx.draw(Text("TOO LOUD · TURN GAIN DOWN").font(Theme.label(10, .heavy)).foregroundColor(Theme.p.fx),
                              at: CGPoint(x: size.width / 2, y: size.height / 2))

@@ -63,8 +63,11 @@ typedef struct SpaceRing SpaceRing;
 SpaceRing *space_ring_create(int frames);
 void space_ring_destroy(SpaceRing *r);
 void space_ring_write(SpaceRing *r, const float *l, const float *rt, int n);   // rt 0: mono
-// Fills n frames (silence for what has not come); returns how many came.
+// Fills n frames; returns n, or 0 for silence (at the start, or after a dropout, until enough is in hand again: the
+// writer's largest block, this read and `lag` at least). Never a gap inside a block, never a jump smaller than needed.
 int space_ring_read(SpaceRing *r, float *l, float *rt, int n, int lag);
+// How it went: the reader's dropouts and jumps since the start, and the writer's largest block (for the UI).
+void space_ring_stats(SpaceRing *r, unsigned *dropouts, unsigned *skips, unsigned *chunk);
 
 #ifdef __cplusplus
 }

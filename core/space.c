@@ -469,6 +469,10 @@ struct SpaceRing {
     float *b;          // interleaved stereo
     uint32_t mask;     // frames - 1
     _Atomic uint32_t w, r;
+    _Atomic uint32_t chunk;    // the largest block the writer has written: the reader keeps at least that in hand
+    _Atomic uint32_t dropouts; // the reader found too little (it then waits until enough is in again)
+    _Atomic uint32_t skips;    // the reader jumped ahead (too much was waiting)
+    int filling;               // (the reader's own) after a dropout: silence until enough is in again
 };
 
 SpaceRing *space_ring_create(int frames)
@@ -484,6 +488,10 @@ SpaceRing *space_ring_create(int frames)
     r->mask = n - 1u;
     atomic_init(&r->w, 0u);
     atomic_init(&r->r, 0u);
+    atomic_init(&r->chunk, 0u);
+    atomic_init(&r->dropouts, 0u);
+    atomic_init(&r->skips, 0u);
+    r->filling = 1;
     return r;
 }
 
@@ -497,6 +505,8 @@ void space_ring_destroy(SpaceRing *r)
 void space_ring_write(SpaceRing *r, const float *l, const float *rt, int n)
 {
     uint32_t w = atomic_load_explicit(&r->w, memory_order_relaxed);
+    if ((uint32_t)n > atomic_load_explicit(&r->chunk, memory_order_relaxed))
+        atomic_store_explicit(&r->chunk, (uint32_t)n, memory_order_relaxed);
     for (int i = 0; i < n; i++, w++) {
         r->b[2u * (w & r->mask)] = l[i];
         r->b[2u * (w & r->mask) + 1u] = rt ? rt[i] : l[i];
@@ -508,25 +518,45 @@ int space_ring_read(SpaceRing *r, float *l, float *rt, int n, int lag)
 {
     uint32_t w = atomic_load_explicit(&r->w, memory_order_acquire);
     uint32_t rd = atomic_load_explicit(&r->r, memory_order_relaxed);
+    // what to keep in hand: the writer's largest block and this read, a little more; never less than asked
+    uint32_t chunk = atomic_load_explicit(&r->chunk, memory_order_relaxed);
+    uint32_t hand = chunk + (uint32_t)n + 64u;
+    if ((uint32_t)lag > hand) hand = (uint32_t)lag;
+    if (hand > r->mask / 2u) hand = r->mask / 2u;
     uint32_t have = w - rd;
-    if (have > r->mask) { // (the writer went round: start from what is newest)
-        rd = w - (uint32_t)n;
-        have = (uint32_t)n;
+    if (have > r->mask) { // (the writer went round: start again from what is newest)
+        rd = w - hand;
+        have = hand;
     }
-    if (lag > 0 && have > (uint32_t)(lag + n)) { // too far behind: skip to keep the delay short
-        rd = w - (uint32_t)(lag / 2 + n);
-        have = (uint32_t)(lag / 2 + n);
-    }
-    int got = have < (uint32_t)n ? (int)have : n;
-    for (int i = 0; i < n; i++) {
-        if (i < got) {
-            uint32_t k = 2u * ((rd + (uint32_t)i) & r->mask);
-            l[i] = r->b[k];
-            rt[i] = r->b[k + 1u];
-        } else {
-            l[i] = rt[i] = 0.0f;
+    if (r->filling) {     // after a start or a dropout: silence until enough is in hand, then play on from there
+        if (have < hand) {
+            for (int i = 0; i < n; i++) l[i] = rt[i] = 0.0f;
+            return 0;
         }
+        r->filling = 0;
     }
-    atomic_store_explicit(&r->r, rd + (uint32_t)got, memory_order_release);
-    return got;
+    if (have < (uint32_t)n) { // too little: a dropout (silence, and wait until enough is in again)
+        atomic_fetch_add_explicit(&r->dropouts, 1u, memory_order_relaxed);
+        r->filling = 1;
+        for (int i = 0; i < n; i++) l[i] = rt[i] = 0.0f;
+        return 0;
+    }
+    if (have > hand + chunk + (uint32_t)n) { // far behind (a clock running faster): jump to keep the delay short
+        atomic_fetch_add_explicit(&r->skips, 1u, memory_order_relaxed);
+        rd = w - hand;
+    }
+    for (int i = 0; i < n; i++) {
+        uint32_t k = 2u * ((rd + (uint32_t)i) & r->mask);
+        l[i] = r->b[k];
+        rt[i] = r->b[k + 1u];
+    }
+    atomic_store_explicit(&r->r, rd + (uint32_t)n, memory_order_release);
+    return n;
+}
+
+void space_ring_stats(SpaceRing *r, unsigned *dropouts, unsigned *skips, unsigned *chunk)
+{
+    *dropouts = atomic_load_explicit(&r->dropouts, memory_order_relaxed);
+    *skips = atomic_load_explicit(&r->skips, memory_order_relaxed);
+    *chunk = atomic_load_explicit(&r->chunk, memory_order_relaxed);
 }

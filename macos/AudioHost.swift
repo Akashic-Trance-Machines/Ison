@@ -157,6 +157,13 @@ final class AudioHost {
         return note
     }
 
+    /// The input's way to the output: its gaps (dropouts), its jumps, and the input device's largest block.
+    func inputStats() -> (dropouts: Int, skips: Int, block: Int) {
+        var d: UInt32 = 0, s: UInt32 = 0, c: UInt32 = 0
+        space_ring_stats(ring, &d, &s, &c)
+        return (Int(d), Int(s), Int(c))
+    }
+
     func stopInput() {
         flags[2] = 0
         if let inputObserver { NotificationCenter.default.removeObserver(inputObserver) }
