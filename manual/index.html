@@ -82,7 +82,7 @@
       <tr><td>OCT</td><td>The voice's octave, −2 to +2.</td></tr>
       <tr><td>CHORD</td><td>Unison, octave, fifth, fifth + 8va, triad, sus2, sus4, sixth, seventh, 7sus4, add9,
         ninth, quartal: up to five tones, built on the key's scale.</td></tr>
-      <tr><td>SEQ</td><td>The voice follows the sequencer's chords; off, it holds the key's root as a pedal.</td></tr>
+      <tr><td>SEQ</td><td>The voice follows the sequencer's chords; off, it holds the key's root.</td></tr>
       <tr><td>POSITION</td><td>Where in the wavetable each oscillator reads: from soft to bright.</td></tr>
       <tr><td>SWARM / CHOIR</td><td>How many oscillators each chord tone gets, faded in one by one (up to
         <i>Voices per note</i> in Settings).</td></tr>
@@ -164,10 +164,10 @@
       holds the root. Each chord fades in singer by singer over the glide time, and the breathing goes on through it.</p>
 
     <h2 id="input">Input and its reverb</h2>
-    <p>Play a flute, sing or play any instrument into Ison, and it sounds over the drone through a reverb pedal of
+    <p>Play a flute, sing or play any instrument into Ison, and it sounds over the drone through a reverb of
       its own. The <b>INPUT</b> tab holds it, in the Mac app and the plugins; in the browser it is the
-      <b>Input · Reverb</b> page. The FM-1 has no audio input, so it has no pedal. The pedal is kept apart from the
-      drone's presets, as a pedal on the floor would be.</p>
+      <b>Input · Reverb</b> page. The FM-1 has no audio input, so it has no input reverb. Its settings are kept apart
+      from the drone's presets.</p>
     <ul>
       <li><b>Mac app</b>: switch the input <b>ON</b>, pick the device (a USB microphone, an audio interface) and its
         input: 1, 2, or 1 + 2 in stereo. macOS asks once whether Ison may use the microphone.</li>
@@ -191,7 +191,7 @@
       <tr><td>The model's knob</td><td>SIZE (Room, Hall, Church), LOW CUT (Plate), SHIMMER (how much of the tail
         rises an octave, and in Shimmer 5th a fifth), MOD RATE (Ethereal), BLOOM, SENSITIVITY (Swell: how loud a new
         note must be to swell again), LENGTH (Reverse).</td></tr>
-      <tr><td>ON</td><td>The pedal on or bypassed: bypassed, the input plays as it is and the tail rings out.</td></tr>
+      <tr><td>REVERB ON</td><td>The reverb on or off: off, the input plays as it is and the tail rings out.</td></tr>
       <tr><td>HOLD</td><td>Holds the tail for ever and lets the input go of it: play over your own frozen chord.</td></tr>
     </table>
 
