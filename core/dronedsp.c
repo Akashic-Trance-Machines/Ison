@@ -309,12 +309,13 @@ typedef struct {
     int apLen[2][4], apIdx[2][4];
     float *pre[2];
     int preLen, preIdx;
-    float modPh[4], modInc[4], modDepth;
+    float modS[4], modC[4], modRs[4], modRc[4], modDepth; // four lines' movement: sin, cos, turned a step a sample
     float damp, outGain;
     // shimmer: inside the loop, a share of each pass round the room an octave up (one shifter for all lines)
     float *sh;
     int shSize, shW;
     float shPh, shInc, shWin;
+    float shSin, shCos, shRotS, shRotC; // sin and cos of pi * shPh, turned on a step a sample (no sinf a sample)
     float shJit[2];
     unsigned shRng;
     float shB[5], shZ[2][2];   // the high cut: two two-pole low-passes (b0 b1 b2 a1 a2)
@@ -829,8 +830,10 @@ static void reverb_init(Reverb *r, Arena *a, float sr)
         r->pre[c] = (float *)arena_take(a, sizeof(float) * (size_t)r->preLen);
     }
     for (int i = 0; i < 4; i++) {
-        r->modPh[i] = 1.3f * (float)i;
-        r->modInc[i] = TWO_PI_F * RV_MOD_HZ[i] / sr;
+        r->modS[i] = D_SIN(1.3f * (float)i);
+        r->modC[i] = D_COS(1.3f * (float)i);
+        r->modRs[i] = D_SIN(TWO_PI_F * RV_MOD_HZ[i] / sr);
+        r->modRc[i] = D_COS(TWO_PI_F * RV_MOD_HZ[i] / sr);
     }
     r->modDepth = RV_MOD_S * sr;
     r->damp = 1.0f - D_EXP(-TWO_PI_F * 5500.0f / sr);
@@ -840,6 +843,10 @@ static void reverb_init(Reverb *r, Arena *a, float sr)
     r->shWin = SH_WIN_S * sr;
     r->shInc = 1.0f / r->shWin;
     r->shRng = 0x9E3779B9u;
+    r->shSin = 0.0f;
+    r->shCos = 1.0f;
+    r->shRotS = D_SIN(PI_F * r->shInc);
+    r->shRotC = D_COS(PI_F * r->shInc);
     {
         float w = TWO_PI_F * SH_CUT_HZ / sr, c = D_COS(w), al = D_SIN(w) * 0.70710678f, a0 = 1.0f + al;
         r->shB[0] = (1.0f - c) * 0.5f / a0;
@@ -1206,19 +1213,6 @@ static inline void svf_set(Svf *f, float hz, float q, float sr)
     f->a1 = 1.0f / (1.0f + g * (g + k));
     f->a2 = g * f->a1;
     f->a3 = g * f->a2;
-}
-
-// Read `d` (>= 2) samples behind, between four samples (Hermite): cleaner than two where the read moves fast.
-static inline float rd_h(const float *b, int size, int w, float d)
-{
-    int di = (int)d;
-    float f = d - (float)di;
-    int i = w - di;
-    if (i < 0) i += size;
-    int n = i + 1 >= size ? i + 1 - size : i + 1, o1 = i - 1 < 0 ? i - 1 + size : i - 1, o2 = o1 - 1 < 0 ? o1 - 1 + size : o1 - 1;
-    float xm1 = b[n], x0 = b[i], x1 = b[o1], x2 = b[o2];
-    float c1 = 0.5f * (x1 - xm1), c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2, c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
-    return ((c3 * f + c2) * f + c1) * f + x0;
 }
 
 // Read a circular buffer of `size` samples `d` samples behind write index `w`.
@@ -1763,6 +1757,16 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
     const float *B = r->shB;
     // (with shimmer, the damping opens up: what climbs would else die in it, and the tail with it)
     const float damp = shimmer > 0.0f ? 1.0f - D_EXP(-TWO_PI_F * 5500.0f * (1.0f + shimmer) / sr) : r->damp;
+    // the lines' movement turns a step a sample (no sinf a sample: the FM-1 has no time for four); once a block
+    // its length is set back to one
+    for (int i = 0; i < 4; i++) {
+        float k = 1.5f - 0.5f * (r->modS[i] * r->modS[i] + r->modC[i] * r->modC[i]);
+        r->modS[i] *= k;
+        r->modC[i] *= k;
+    }
+    // each line's feedback with the unshifted share folded in
+    float gk[RV_N];
+    for (int i = 0; i < RV_N; i++) gk[i] = r->g[i] * keep;
     for (int s = 0; s < n; s++) {
         float x[2];
         x[0] = r->pre[0][r->preIdx];
@@ -1791,9 +1795,10 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
         for (int i = 0; i < RV_N; i++) {
             float len = r->len[i];
             if (i < 4) {
-                r->modPh[i] += r->modInc[i];
-                if (r->modPh[i] > TWO_PI_F) r->modPh[i] -= TWO_PI_F;
-                len += r->modDepth * D_SIN(r->modPh[i]);
+                float s0 = r->modS[i];
+                r->modS[i] = s0 * r->modRc[i] + r->modC[i] * r->modRs[i];
+                r->modC[i] = r->modC[i] * r->modRc[i] - s0 * r->modRs[i];
+                len += r->modDepth * r->modS[i];
             }
             float v = rd(r->buf[i], r->size[i], r->w[i], len);
             r->lp[i] += (v - r->lp[i]) * damp;
@@ -1801,16 +1806,18 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
             sum += d[i];
         }
         sum *= 2.0f / (float)RV_N;
-        float fb[RV_N];
-        for (int i = 0; i < RV_N; i++) fb[i] = (d[i] - sum) * r->g[i];
+        float fb[RV_N]; // (the unshifted share of each line's feedback)
+        for (int i = 0; i < RV_N; i++) fb[i] = (d[i] - sum) * gk[i];
 
         float S = 0.0f;
         if (sa > 0.0f) {
-            // the lines as both outputs hear them, the top cut off, an octave up (two heads half a grain apart,
-            // their windows' powers adding to one, each grain starting a little late at random), the lows cut
+            // the lines as both outputs hear them, the top cut off, an octave up (two heads half a grain apart under
+            // sin and cos windows, their powers adding to one, each grain starting a little late at random), the
+            // lows cut. (Read between two samples: with the top cut at 2.5 kHz that is clean enough, and the FM-1
+            // has no time to spare.)
             float mono = 0.0f;
             for (int i = 0; i < RV_N; i++) mono += SH_SIGN[i] * fb[i];
-            mono *= 0.35355339f;
+            mono *= 0.35355339f / keep;
             for (int k = 0; k < 2; k++) {
                 float y = B[0] * mono + r->shZ[k][0];
                 r->shZ[k][0] = B[1] * mono - B[3] * y + r->shZ[k][1];
@@ -1818,11 +1825,10 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
                 mono = y;
             }
             r->sh[r->shW] = mono;
-            for (int h = 0; h < 2; h++) {
-                float p = r->shPh + 0.5f * (float)h;
-                if (p >= 1.0f) p -= 1.0f;
-                S += rd_h(r->sh, r->shSize, r->shW, 2.0f + r->shJit[h] + (1.0f - p) * r->shWin) * D_SIN(PI_F * p);
-            }
+            float p1 = r->shPh + 0.5f;
+            if (p1 >= 1.0f) p1 -= 1.0f;
+            S = rd(r->sh, r->shSize, r->shW, 2.0f + r->shJit[0] + (1.0f - r->shPh) * r->shWin) * r->shSin +
+                rd(r->sh, r->shSize, r->shW, 2.0f + r->shJit[1] + (1.0f - p1) * r->shWin) * D_FABS(r->shCos);
             r->shHp = r->shHpA * (r->shHp + S - r->shHpIn);
             r->shHpIn = S;
             S = r->shHp;
@@ -1839,11 +1845,20 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
                 r->shJit[h] = jitMax * (float)(r->shRng >> 8) * (1.0f / 16777216.0f);
             }
         }
-        if (r->shPh >= 1.0f) r->shPh -= 1.0f;
+        if (r->shPh >= 1.0f) { // a new grain: sin and cos set again (no drift)
+            r->shPh -= 1.0f;
+            r->shSin = D_SIN(PI_F * r->shPh);
+            r->shCos = D_COS(PI_F * r->shPh);
+        } else {
+            float s0 = r->shSin;
+            r->shSin = s0 * r->shRotC + r->shCos * r->shRotS;
+            r->shCos = r->shCos * r->shRotC - s0 * r->shRotS;
+        }
         if (++r->shW >= r->shSize) r->shW = 0;
 
+        const float up = sa * S;
         for (int i = 0; i < RV_N; i++) {
-            r->buf[i][r->w[i]] = fb[i] * keep + sa * SH_SIGN[i] * S + x[i & 1] * 0.5f;
+            r->buf[i][r->w[i]] = fb[i] + (SH_SIGN[i] > 0.0f ? up : -up) + x[i & 1] * 0.5f;
             if (++r->w[i] >= r->size[i]) r->w[i] = 0;
         }
 
