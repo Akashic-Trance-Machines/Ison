@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ison in the browser: the shared engine (core/) and the input pedal (core/space.c) as WebAssembly, no JavaScript glue (webapp/ison.wasm). The page and its
+# Ison in the browser: the shared engine (core/) and the input reverb (core/space.c) as WebAssembly, no JavaScript glue (webapp/ison.wasm). The page and its
 # AudioWorklet instantiate it themselves. Needs Emscripten (brew install emscripten).
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -1,6 +1,6 @@
-// The input pedal (core/space.c): every model's tail lasts about as long as TIME says, nothing runs away (HOLD, the
+// The input reverb (core/space.c): every model's tail lasts about as long as TIME says, nothing runs away (HOLD, the
 // shimmers at full), the output stays finite and under full scale, and what it costs.
-// Build: clang -O2 -Icore/include tools/pedal_test.c core/space.c -o pedal_test
+// Build: clang -O2 -Icore/include tools/input_reverb_test.c core/space.c -o input_reverb_test
 #include "ison_space.h"
 
 #include <math.h>
@@ -19,6 +19,7 @@ static void settle(IsonSpace *s)
 }
 
 // the tail of a short burst: how long until it is 60 dB under its loudest (from a 100 ms look every 50 ms)
+static float shimmer;
 static float rt60(int model, float time)
 {
     IsonSpace *s = space_create(SR, SR);
@@ -27,7 +28,7 @@ static float rt60(int model, float time)
     space_set(s, SP_MIX, 1.0f);
     space_set(s, SP_PREDELAY, 0.0f);
     space_set(s, SP_MOD, 0.2f);
-    space_set(s, SP_PARAM, model == SPACE_SHIMMER || model == SPACE_SHIMMER5 ? 0.0f : 0.5f);
+    space_set(s, SP_PARAM, model == SPACE_SHIMMER || model == SPACE_SHIMMER5 ? shimmer : 0.5f);
     settle(s);
     double peak = 0, t60 = -1;
     for (int sec = 0; sec < 30 && t60 < 0; sec++) {
@@ -55,6 +56,14 @@ int main(void)
         if (m == SPACE_SWELL || m == SPACE_REVERSE) continue; // (a swell and a reversed tail have no plain decay)
         float want = space_time_seconds(m, 0.5f), got = rt60(m, 0.5f);
         int ok = got > want * 0.4f && got < want * 2.2f;
+        printf("  %-12s want ~%5.1f s, got %5.1f s  %s\n", space_model_name(m), want, got, ok ? "ok" : "FAIL");
+        fails += !ok;
+    }
+    printf("the shimmers at SHIMMER 100: the tail keeps its length\n");
+    shimmer = 1.0f;
+    for (int m = SPACE_SHIMMER; m <= SPACE_SHIMMER5; m++) {
+        float want = space_time_seconds(m, 0.5f), got = rt60(m, 0.5f);
+        int ok = got > want * 0.6f && got < want * 3.0f;
         printf("  %-12s want ~%5.1f s, got %5.1f s  %s\n", space_model_name(m), want, got, ok ? "ok" : "FAIL");
         fails += !ok;
     }
@@ -89,7 +98,7 @@ int main(void)
             if (sec == 39) last = sqrtf(e / SR);
         }
         double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC / 40.0 * 100.0;
-        int ok = !bad && top <= 1.0f && last > 1e-3f;   // still ringing 20 s into HOLD
+        int ok = !bad && top < 0.9f && last > 1e-3f;   // under the soft knee (nothing piling up), still ringing in HOLD
         printf("  %-12s peak %.2f, HOLD after 20 s %5.1f dB, %4.1f%% of one core  %s\n", space_model_name(m), top,
                20 * log10f(last + 1e-9f), cpu, ok ? "ok" : "FAIL");
         fails += !ok;
@@ -109,6 +118,59 @@ int main(void)
         for (int i = SR - SR / 20; i < SR; i++) late = fmaxf(late, fabsf(ol[i]));
         int ok = early < late * 0.3f && late > 0.2f;
         printf("  first 50 ms at %.2f, after 0.5 s at %.2f  %s\n", early, late, ok ? "ok" : "FAIL");
+        fails += !ok;
+        space_destroy(s);
+    }
+    printf("swell again: a second note after a gap, and a tongued note (a 40 ms dip) at SENSITIVITY 100\n");
+    for (int k = 0; k < 2; k++) {
+        IsonSpace *s = space_create(SR, SR);
+        space_set(s, SP_MODEL, SPACE_SWELL);
+        space_set(s, SP_MIX, 0.0f);
+        space_set(s, SP_PREDELAY, 0.6f);
+        space_set(s, SP_PARAM, 1.0f);
+        settle(s);
+        // 1 s note, then (k 0) 300 ms of silence or (k 1) a 40 ms dip to a tenth, then the next note
+        int gap = k == 0 ? SR * 3 / 10 : SR / 25;
+        for (int i = 0; i < SR; i++) { il[i] = ir[i] = 0.2f * sinf(i * 0.05f); ol[i] = orr[i] = 0; }
+        space_process(s, il, ir, ol, orr, SR);
+        for (int i = 0; i < gap; i++) { il[i] = ir[i] = k == 0 ? 0.0f : 0.02f * sinf(i * 0.07f); ol[i] = orr[i] = 0; }
+        space_process(s, il, ir, ol, orr, gap);
+        for (int i = 0; i < SR; i++) { il[i] = ir[i] = 0.2f * sinf(i * 0.07f); ol[i] = orr[i] = 0; }
+        space_process(s, il, ir, ol, orr, SR);
+        float early = 0, late = 0;
+        for (int i = SR / 100; i < SR / 20; i++) early = fmaxf(early, fabsf(ol[i]));
+        for (int i = SR - SR / 20; i < SR; i++) late = fmaxf(late, fabsf(ol[i]));
+        int ok = early < late * 0.3f && late > 0.15f;
+        printf("  %s: its first 50 ms at %.2f, later %.2f  %s\n", k == 0 ? "after a gap " : "tongued     ", early, late,
+               ok ? "ok" : "FAIL");
+        fails += !ok;
+        space_destroy(s);
+    }
+    printf("swell: vibrato (6 Hz, 30%% deep) inside a held note does not start the swell again\n");
+    {
+        IsonSpace *s = space_create(SR, SR);
+        space_set(s, SP_MODEL, SPACE_SWELL);
+        space_set(s, SP_MIX, 0.0f);
+        space_set(s, SP_PREDELAY, 0.3f);
+        space_set(s, SP_PARAM, 1.0f);
+        settle(s);
+        float lo = 1;
+        for (int sec = 0; sec < 3; sec++) {
+            for (int i = 0; i < SR; i++) {
+                float t = (float)(sec * SR + i) / SR;
+                il[i] = ir[i] = 0.2f * (1.0f + 0.3f * sinf(6.2831853f * 6.0f * t)) * sinf(6.2831853f * 440.0f * t);
+                ol[i] = orr[i] = 0;
+            }
+            space_process(s, il, ir, ol, orr, SR);
+            if (sec == 2)
+                for (int w = 0; w < SR; w += SR / 50) {
+                    float mx = 0, mi = 0;
+                    for (int i = w; i < w + SR / 50; i++) { mx = fmaxf(mx, fabsf(ol[i])); mi = fmaxf(mi, fabsf(il[i])); }
+                    if (mx / (mi + 1e-9f) < lo) lo = mx / (mi + 1e-9f);
+                }
+        }
+        int ok = lo > 0.9f;
+        printf("  the swell's lowest in the third second: %.2f of the input  %s\n", lo, ok ? "ok" : "FAIL");
         fails += !ok;
         space_destroy(s);
     }
@@ -135,7 +197,7 @@ int main(void)
                 }
         }
         double db = 10 * log10(g[1] / (g[0] + 1e-30) + 1e-30);
-        int ok = m == SPACE_SHIMMER ? db > -10.0 : db < -20.0;
+        int ok = m == SPACE_SHIMMER ? db > -3.0 : db < -20.0;
         printf("  %-12s 880 Hz at %+5.1f dB of 440 Hz  %s\n", space_model_name(m), db, ok ? "ok" : "FAIL");
         fails += !ok;
         space_destroy(s);

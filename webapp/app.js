@@ -69,7 +69,7 @@ try {
   else loadInto(FACTORY[1], FACTORY[1].name);
 } catch (_) { loadInto(FACTORY[1], FACTORY[1].name); }
 S.values[DP.POWER] = 0; // (the drone starts when it is asked to)
-// the input pedal (core/space.c), kept apart from the drone's presets
+// the input fx (core/space.c), kept apart from the drone's presets
 const SP = { ON: 0, GAIN: 1, MODEL: 2, TIME: 3, PREDELAY: 4, COLOR: 5, MOD: 6, MIX: 7, PARAM: 8, HOLD: 9, COUNT: 10 };
 const SP_DEF = (() => { X.space_defaults(tmp); return Array.from(f32(tmp, SP.COUNT)); })();
 const SP_MODELS = [...Array(10)].map((_, i) => cstr(X.space_model_name(i)));
@@ -79,9 +79,9 @@ const SP_ABOUT = ["A small room, close around you.", "A concert hall: an even, o
   "Each note's tail rises an octave as it rings.", "The tail rises in fifths and octaves.",
   "A long tail that drifts and wavers. MOD RATE sets how fast.", "The tail blooms slowly after the note.",
   "Each new note swells in from silence, then rings.", "The tail played backwards, rising into the next note."];
-let pedal = SP_DEF.slice();
-try { const p = JSON.parse(localStorage.getItem("ison-pedal") || "null"); if (p && p.length === SP.COUNT) pedal = p; } catch (_) {}
-pedal[SP.HOLD] = 0;
+let fx = SP_DEF.slice();
+try { const p = JSON.parse(localStorage.getItem("ison-input-reverb") || "null"); if (p && p.length === SP.COUNT) fx = p; } catch (_) {}
+fx[SP.HOLD] = 0;
 let saveTimer = 0;
 function persist() {
   clearTimeout(saveTimer);
@@ -99,7 +99,7 @@ async function startAudio() {
   ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "playback" });
   await ctx.audioWorklet.addModule("worklet.js");
   node = new AudioWorkletNode(ctx, "ison", { numberOfInputs: 1, outputChannelCount: [2],
-    processorOptions: { bytes, pedal, state: { values: S.values, mods: S.mods, layers: S.layers } } });
+    processorOptions: { bytes, inputFx: fx, state: { values: S.values, mods: S.mods, layers: S.layers } } });
   node.port.onmessage = (ev) => { if (ev.data.t === "frame") takeFrame(ev.data); };
   node.connect(ctx.destination);
   if (ctx.state !== "running") await ctx.resume();
@@ -594,24 +594,24 @@ module("space", "Space · FX", "--fx", display(drawSpace),
     knob(DP.WIDTH, "Width", "--fx"), knob(DP.SPEED, "Motion", "--fx"), knob(DP.GLIDE, "Glide", "--fx"),
     knob(DP.VOLUME, "Volume", "--fx")));
 
-// ---- the input: a microphone (a flute, a voice) through its reverb pedal ----------------------------------------
+// ---- the input: a microphone (a flute, a voice) through its reverb fx ----------------------------------------
 const inHist = [], wetHist = [];
 let mic = null, micDevice = localStorage.getItem("ison-mic") || "";
-function setPedal(id, v) {
+function setFx(id, v) {
   const lo = 0, hi = id === SP.MODEL ? 9 : 1;
   v = Math.min(hi, Math.max(lo, v));
   if (id === SP.MODEL || id === SP.ON || id === SP.HOLD) v = Math.round(v);
-  pedal[id] = v;
-  send({ t: "pedal", id, v });
-  try { localStorage.setItem("ison-pedal", JSON.stringify(pedal)); } catch (_) {}
-  pedalWatch.forEach((f) => f());
+  fx[id] = v;
+  send({ t: "inputfx", id, v });
+  try { localStorage.setItem("ison-input-reverb", JSON.stringify(fx)); } catch (_) {}
+  fxWatch.forEach((f) => f());
 }
-const pedalWatch = [];
+const fxWatch = [];
 async function micOn(on) {
   if (!on) {
     if (mic) { mic.src.disconnect(); mic.stream.getTracks().forEach((t) => t.stop()); mic = null; }
     try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (_) {}
-    pedalWatch.forEach((f) => f());
+    fxWatch.forEach((f) => f());
     return;
   }
   await startAudio();
@@ -626,10 +626,10 @@ async function micOn(on) {
   } catch (e) {
     micProblem = "No microphone: " + (e && e.message || e) + ". Allow it in the browser's address bar.";
   }
-  pedalWatch.forEach((f) => f());
+  fxWatch.forEach((f) => f());
 }
 let micProblem = "";
-function pedalKnob(id, nameFn, fmtFn) {
+function fxKnob(id, nameFn, fmtFn) {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "-31 -31 62 62");
   svg.innerHTML = `<path class="tr" fill="none" stroke-width="3.5" stroke-linecap="round"/><path class="va" fill="none" stroke-width="3.5" stroke-linecap="round"/>
@@ -637,7 +637,7 @@ function pedalKnob(id, nameFn, fmtFn) {
   const nameEl = el("div", { class: "name" }), valEl = el("div", { class: "val" });
   const wrap = el("div", { class: "knob", role: "slider", tabindex: "0" }, svg, nameEl, valEl);
   const draw = () => {
-    const v = pedal[id], a = ARC0 + v * ARC;
+    const v = fx[id], a = ARC0 + v * ARC;
     svg.querySelector(".tr").setAttribute("d", arcPath(19, ARC0, ARC0 + ARC));
     svg.querySelector(".tr").setAttribute("stroke", css("--track"));
     svg.querySelector(".va").setAttribute("d", arcPath(19, ARC0, Math.max(ARC0 + 0.5, a)));
@@ -650,26 +650,26 @@ function pedalKnob(id, nameFn, fmtFn) {
     wrap.setAttribute("aria-label", nameFn());
     wrap.setAttribute("aria-valuetext", fmtFn(v));
   };
-  pedalWatch.push(draw);
+  fxWatch.push(draw);
   draw();
   let start = null, lastTap = 0;
-  wrap.addEventListener("pointerdown", (e) => { wrap.setPointerCapture(e.pointerId); start = { x: e.clientX, y: e.clientY, v: pedal[id], moved: false }; });
+  wrap.addEventListener("pointerdown", (e) => { wrap.setPointerCapture(e.pointerId); start = { x: e.clientX, y: e.clientY, v: fx[id], moved: false }; });
   wrap.addEventListener("pointermove", (e) => {
     if (!start) return;
     const d = (start.y - e.clientY) + (e.clientX - start.x) * 0.6;
     if (Math.abs(d) > 4) start.moved = true;
-    if (start.moved) setPedal(id, start.v + (d / 200) * (e.shiftKey ? 0.2 : 1));
+    if (start.moved) setFx(id, start.v + (d / 200) * (e.shiftKey ? 0.2 : 1));
   });
   const end = () => {
-    if (start && !start.moved) { const now = performance.now(); if (now - lastTap < 320) setPedal(id, SP_DEF[id]); lastTap = now; }
+    if (start && !start.moved) { const now = performance.now(); if (now - lastTap < 320) setFx(id, SP_DEF[id]); lastTap = now; }
     start = null;
   };
   wrap.addEventListener("pointerup", end);
   wrap.addEventListener("pointercancel", end);
-  wrap.addEventListener("wheel", (e) => { e.preventDefault(); setPedal(id, pedal[id] - e.deltaY / 1500); }, { passive: false });
+  wrap.addEventListener("wheel", (e) => { e.preventDefault(); setFx(id, fx[id] - e.deltaY / 1500); }, { passive: false });
   wrap.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowUp" || e.key === "ArrowRight") { setPedal(id, pedal[id] + 0.02); e.preventDefault(); }
-    if (e.key === "ArrowDown" || e.key === "ArrowLeft") { setPedal(id, pedal[id] - 0.02); e.preventDefault(); }
+    if (e.key === "ArrowUp" || e.key === "ArrowRight") { setFx(id, fx[id] + 0.02); e.preventDefault(); }
+    if (e.key === "ArrowDown" || e.key === "ArrowLeft") { setFx(id, fx[id] - 0.02); e.preventDefault(); }
   });
   return wrap;
 }
@@ -689,13 +689,13 @@ function drawInput(g, w, h) {
   g.font = "700 12px 'Barlow Semi Condensed', sans-serif";
   g.fillStyle = css("--b"); g.fillText("IN", 10, 18);
   g.fillStyle = css("--l1"); g.fillText("REVERB", 34, 18);
-  const model = Math.round(pedal[SP.MODEL]);
-  g.fillStyle = pedal[SP.ON] > 0.5 ? css("--l1") : css("--dim");
+  const model = Math.round(fx[SP.MODEL]);
+  g.fillStyle = fx[SP.ON] > 0.5 ? css("--l1") : css("--dim");
   g.font = "700 30px 'Barlow Semi Condensed', sans-serif";
   g.fillText(SP_MODELS[model], 10, h / 2 + 4);
   g.font = "600 13px 'Barlow', sans-serif";
   g.fillStyle = css("--text");
-  g.fillText(pedal[SP.ON] > 0.5 ? (pedal[SP.HOLD] > 0.5 ? "HOLD: the tail stays, you play on" : SP_ABOUT[model]) : "BYPASSED", 10, h / 2 + 24);
+  g.fillText(fx[SP.ON] > 0.5 ? (fx[SP.HOLD] > 0.5 ? "HOLD: the tail stays, you play on" : SP_ABOUT[model]) : "REVERB OFF", 10, h / 2 + 24);
   if (!mic) {
     g.fillStyle = css("--dim");
     g.font = "700 12px 'Barlow Semi Condensed', sans-serif";
@@ -714,15 +714,15 @@ function drawInput(g, w, h) {
     micBtn.classList.toggle("on", !!mic);
     devBtn.replaceChildren(el("small", {}, "Input"), micDevice ? "Chosen" : "Default");
     problem.textContent = micProblem || (mic ? "Headphones: a speaker rings back into the microphone." : "Switch the mic on and play over the drone.");
-    const model = Math.round(pedal[SP.MODEL]);
+    const model = Math.round(fx[SP.MODEL]);
     models.replaceChildren(...SP_MODELS.map((n, i) => el("button", { class: "chip" + (i === model ? " on" : ""), style: `--c: var(${c})`,
-      onclick: () => setPedal(SP.MODEL, i) }, n)));
+      onclick: () => setFx(SP.MODEL, i) }, n)));
     switches.replaceChildren(
-      el("button", { class: "chip" + (pedal[SP.ON] > 0.5 ? " on" : ""), style: `--c: var(${c})`, onclick: () => setPedal(SP.ON, pedal[SP.ON] > 0.5 ? 0 : 1) },
-        pedal[SP.ON] > 0.5 ? "Pedal on" : "Bypassed"),
-      el("button", { class: "chip" + (pedal[SP.HOLD] > 0.5 ? " on" : ""), style: `--c: var(--seq)`, onclick: () => setPedal(SP.HOLD, pedal[SP.HOLD] > 0.5 ? 0 : 1) }, "Hold"));
+      el("button", { class: "chip" + (fx[SP.ON] > 0.5 ? " on" : ""), style: `--c: var(${c})`, onclick: () => setFx(SP.ON, fx[SP.ON] > 0.5 ? 0 : 1) },
+        fx[SP.ON] > 0.5 ? "Reverb on" : "Reverb off"),
+      el("button", { class: "chip" + (fx[SP.HOLD] > 0.5 ? " on" : ""), style: `--c: var(--seq)`, onclick: () => setFx(SP.HOLD, fx[SP.HOLD] > 0.5 ? 0 : 1) }, "Hold"));
   };
-  pedalWatch.push(draw);
+  fxWatch.push(draw);
   micBtn.onclick = () => micOn(!mic);
   devBtn.onclick = async () => {
     let list = [];
@@ -733,19 +733,19 @@ function drawInput(g, w, h) {
       if (mic) { micOn(false).then(() => micOn(true)); } else draw();
     });
   };
-  const model = () => Math.round(pedal[SP.MODEL]);
+  const model = () => Math.round(fx[SP.MODEL]);
   const paramFmt = (v) => { const m = model(); return m <= 2 ? Math.round(60 + 80 * v) + "%" : m === 3 ? hz(20 * Math.pow(50, v)) + " Hz"
     : m === 6 ? (0.1 * Math.pow(70, v)).toFixed(1) + " Hz" : m === 9 ? (0.25 + 1.75 * v).toFixed(1) + " s" : pct(v); };
   module("input", "Input · Reverb", c,
     el("div", { class: "row" }, micBtn, devBtn), models,
     display(drawInput),
-    deck(pedalKnob(SP.GAIN, () => "Gain", (v) => v <= 0.001 ? "off" : (20 * Math.log10(4 * v * v) > 0 ? "+" : "") + Math.round(20 * Math.log10(4 * v * v)) + " dB"),
-      pedalKnob(SP.PARAM, () => SP_PARAMS[model()], paramFmt),
-      pedalKnob(SP.TIME, () => "Time", (v) => X.space_time_seconds(model(), v).toFixed(1) + " s"),
-      pedalKnob(SP.PREDELAY, () => model() === 8 ? "Swell" : "Pre-delay", (v) => { const ms = X.space_predelay_ms(model(), v); return ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : Math.round(ms) + " ms"; }),
-      pedalKnob(SP.COLOR, () => "Color", (v) => ((v - 0.5) * 20 > 0 ? "+" : "") + Math.round((v - 0.5) * 20)),
-      pedalKnob(SP.MOD, () => "Mod", pct),
-      pedalKnob(SP.MIX, () => "Mix", pct)),
+    deck(fxKnob(SP.GAIN, () => "Gain", (v) => v <= 0.001 ? "off" : (20 * Math.log10(4 * v * v) > 0 ? "+" : "") + Math.round(20 * Math.log10(4 * v * v)) + " dB"),
+      fxKnob(SP.PARAM, () => SP_PARAMS[model()], paramFmt),
+      fxKnob(SP.TIME, () => "Time", (v) => X.space_time_seconds(model(), v).toFixed(1) + " s"),
+      fxKnob(SP.PREDELAY, () => model() === 8 ? "Swell" : "Pre-delay", (v) => { const ms = X.space_predelay_ms(model(), v); return ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : Math.round(ms) + " ms"; }),
+      fxKnob(SP.COLOR, () => "Color", (v) => ((v - 0.5) * 20 > 0 ? "+" : "") + Math.round((v - 0.5) * 20)),
+      fxKnob(SP.MOD, () => "Mod", pct),
+      fxKnob(SP.MIX, () => "Mix", pct)),
     switches, problem);
   draw();
 }

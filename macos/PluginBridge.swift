@@ -111,13 +111,13 @@ extension SynthModel {
         var values: [Float]
         var mods: [Float]
         var voices: Int?
-        var pedal: [Float]?
+        var inputReverb: [Float]?
     }
 
     /// The sound as it is now: every value as the engine has it (the host's automation too), the LFO routes, the name.
     func stateData() -> Data {
         let v = (0..<PID.count).map { drone_get_param(dsp, Int32($0)) }
-        let s = State(name: presetName, values: v, mods: mods, voices: voices, pedal: pedal)
+        let s = State(name: presetName, values: v, mods: mods, voices: voices, inputReverb: inputFx)
         return (try? JSONEncoder().encode(s)) ?? Data()
     }
 
@@ -128,7 +128,7 @@ extension SynthModel {
         load(p, name: s.name, morph: false)
         set(PID.power, s.values.count == PID.count ? s.values[PID.power] : power)
         if let n = s.voices, n >= 1, n <= Int(DRONE_MAX_LAYERS) { voices = n }
-        if let p = s.pedal, p.count == SP.count { for i in 0..<SP.count { setPedal(i, p[i]) } }
+        if let p = s.inputReverb, p.count == SP.count { for i in 0..<SP.count { setInputFx(i, p[i]) } }
         return true
     }
 }

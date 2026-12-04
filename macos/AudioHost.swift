@@ -4,7 +4,7 @@ import DroneDSP
 
 /// Runs the C engine inside an AVAudioSourceNode and follows output-device changes. With the input on, a second
 /// engine takes an input device (a flute's microphone, an interface) and hands its audio over a lock-free ring to the
-/// output, where the input pedal (core/space.c) adds it, with its reverb, to the drone.
+/// output, where the input reverb (core/space.c) adds it, with its reverb, to the drone.
 final class AudioHost {
     private let engine = AVAudioEngine()
     private var source: AVAudioSourceNode?
@@ -78,7 +78,7 @@ final class AudioHost {
                 }
                 flags[1] = g
             }
-            // the input through its pedal, added (silence while it is off: the tail rings out)
+            // the input through its reverb, added (silence while it is off: the tail rings out)
             let n = min(Int(frames), 8192)
             let il = inBuf, ir = inBuf + 8192
             if flags[2] > 0.5 {

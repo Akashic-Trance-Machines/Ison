@@ -246,7 +246,7 @@ enum Tab: String, CaseIterable {
     case voices = "VOICES", matrix = "MATRIX", seq = "SEQUENCER", input = "INPUT"
 }
 
-/// The input pedal's parameters (core/include/ison_space.h).
+/// The input reverb's parameters (core/include/ison_space.h).
 enum SP {
     static let on = Int(SP_ON), gain = Int(SP_GAIN), model = Int(SP_MODEL), time = Int(SP_TIME), predelay = Int(SP_PREDELAY)
     static let color = Int(SP_COLOR), mod = Int(SP_MOD), mix = Int(SP_MIX), param = Int(SP_PARAM), hold = Int(SP_HOLD)
@@ -333,7 +333,7 @@ public final class SynthModel: ObservableObject {
     /// The app's model, with its own engine and audio output.
     public convenience init() { self.init(engine: nil) }
 
-    /// engine: a plugin's engine, which the plugin renders (nil: the app's own); space: its input pedal.
+    /// engine: a plugin's engine, which the plugin renders (nil: the app's own); space: its input reverb.
     public init(engine: OpaquePointer?, space: OpaquePointer? = nil) {
         isPlugin = engine != nil
         self.space = space ?? space_create(192000, 48000)
@@ -350,9 +350,9 @@ public final class SynthModel: ObservableObject {
         let singers = max(1, min(Int(DRONE_MAX_LAYERS), saved.object(forKey: "voices") as? Int ?? Int(DRONE_DEFAULT_LAYERS)))
         dark = isDark
         voices = singers
-        // the input pedal, as it was left (kept apart from the drone's presets, as a pedal on the floor)
-        let p = (saved.array(forKey: "pedal") as? [Double])?.map(Float.init) ?? SP.defaults
-        pedal = p.count == SP.count ? p : SP.defaults
+        // the input reverb, as it was left (its own settings, apart from the drone's presets)
+        let p = (saved.array(forKey: "inputReverb") as? [Double])?.map(Float.init) ?? SP.defaults
+        inputFx = p.count == SP.count ? p : SP.defaults
         inputChannel = saved.object(forKey: "inputChannel") as? Int ?? 0
         inputDevice = saved.string(forKey: "inputDevice") ?? ""
         muteWhenLinked = saved.object(forKey: "muteWhenLinked") as? Bool ?? true
@@ -381,7 +381,7 @@ public final class SynthModel: ObservableObject {
             DispatchQueue.main.async { self?.updateMute() } // (after the link's change has landed)
         }
         if link.enabled { link.start() }
-        for i in 0..<SP.count { space_set(self.space, Int32(i), pedal[i]) } // (self.space: the parameter `space` is nil in the app)
+        for i in 0..<SP.count { space_set(self.space, Int32(i), inputFx[i]) } // (self.space: the parameter `space` is nil in the app)
         if !isPlugin && store.bool(forKey: "inputOn") && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
             startInput()
         }
@@ -545,12 +545,12 @@ public final class SynthModel: ObservableObject {
         presetName = name
     }
 
-    // MARK: the input and its pedal
+    // MARK: the input and its reverb
 
-    /// The input pedal (core/space.c): the app's own, or the plugin's.
+    /// The input reverb (core/space.c): the app's own, or the plugin's.
     let space: OpaquePointer
-    @Published private(set) var pedal: [Float] = SP.defaults {
-        didSet { for i in 0..<SP.count { space_set(space, Int32(i), pedal[i]) } }
+    @Published private(set) var inputFx: [Float] = SP.defaults {
+        didSet { for i in 0..<SP.count { space_set(space, Int32(i), inputFx[i]) } }
     }
     /// The input taken (the app: a microphone or an interface; the plugin: the host's side chain, always there).
     @Published private(set) var inputOn = false
@@ -563,16 +563,16 @@ public final class SynthModel: ObservableObject {
     }
     @Published private(set) var inputProblem: String?
 
-    func setPedal(_ id: Int, _ v: Float) {
+    func setInputFx(_ id: Int, _ v: Float) {
         var lo: Float = 0, hi: Float = 1
         space_range(Int32(id), &lo, &hi)
         var x = min(max(v, lo), hi)
         if space_stepped(Int32(id)) != 0 { x = x.rounded() }
-        if pedal[id] != x { pedal[id] = x }
-        store.set(pedal.map(Double.init), forKey: "pedal")
+        if inputFx[id] != x { inputFx[id] = x }
+        store.set(inputFx.map(Double.init), forKey: "inputReverb")
     }
 
-    func togglePedal(_ id: Int) { setPedal(id, pedal[id] > 0.5 ? 0 : 1) }
+    func toggleInputFx(_ id: Int) { setInputFx(id, inputFx[id] > 0.5 ? 0 : 1) }
 
     /// The input on or off. On asks for the microphone the first time (macOS asks the user).
     func setInput(_ on: Bool) {

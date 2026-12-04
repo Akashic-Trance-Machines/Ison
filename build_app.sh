@@ -44,7 +44,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>Ison plays what you play into it (a flute, a voice) through its reverb pedal, over the drone.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Ison plays what you play into it (a flute, a voice) through its reverb, over the drone.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

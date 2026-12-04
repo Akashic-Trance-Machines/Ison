@@ -45,7 +45,7 @@ static void p_init(float *v, float *m)
         {A(DV_POS), 0.4f}, {A(DV_SWARM), 0.5f}, {A(DV_DETUNE), 0.3f}, {A(DV_LPF), 0.55f}, {A(DV_RES), 0.15f},
         {A(DV_DRIVE), 0.15f}, {A(DV_VOL), 0.6f}, {A(DV_CHORUS), 0.3f}, {A(DV_VOWEL_ON), 0}, {A(DV_VOWEL1), 3},
         {A(DV_VOWEL2), 0}, {A(DV_VMIX), 0.5f}, {A(DV_VRES), 0.5f}, {A(DV_LOWS), 0.5f}, {A(DV_STEREO), 0.55f},
-        {A(DV_FOLLOW), 0}, // voice A holds the key's root (a pedal) while B follows the chords
+        {A(DV_FOLLOW), 0}, // voice A holds the key's root while B follows the chords
     };
     static const Set b[] = {
         {B(DV_CHORD), 0}, {B(DV_OCT), 0}, {B(DV_SPREAD), 0.2f}, {B(DV_FLUTTER), 0.35f}, {B(DV_WAVE), 2},

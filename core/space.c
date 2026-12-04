@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Ison's input pedal (ison_space.h): the input through a low cut and a pre-delay, two diffusers a side, then an
+// Ison's input reverb (ison_space.h): the input through a low cut and a pre-delay, two diffusers a side, then an
 // eight-line feedback delay network (a Hadamard mix, a damping low-pass in every loop, each line's length moving
 // slowly), and a tilt for COLOR at the end. The models change the room's size, its decay range, its diffusion and
 // movement, and add their own stage: an octave (and fifth) shifter in the loop (SHIMMER), long allpasses before it
@@ -54,8 +54,9 @@ struct IsonSpace {
     float shD[2][2];    // two pitch shifters (an octave, a fifth), two heads each: their delays
     Ring rv[2];
     float rvPh;
-    float envFast, envSlow, swell;
-    int below;
+    float envFast, envMid, swell;
+    int below, refractory;
+    float shLp1, shLp2, shHp, shHpIn;
     float tiltL, tiltR;
     float inPeak, wetPeak;
     float hold;         // 0..1: HOLD faded in
@@ -73,6 +74,8 @@ static const float DIFF[SPACE_NUM_MODELS] = {0.62f, 0.7f, 0.72f, 0.78f, 0.7f, 0.
 static const float MOVE[SPACE_NUM_MODELS] = {0.4f, 0.7f, 0.8f, 0.6f, 1.0f, 1.0f, 2.2f, 1.2f, 0.8f, 0.7f};
 static const float PRE_MS[SPACE_NUM_MODELS] = {0.0f, 8.0f, 35.0f, 0.0f, 10.0f, 10.0f, 15.0f, 0.0f, 0.0f, 0.0f};
 
+// the shimmer's pattern over the lines: one both outputs hear (+,-,+,- would cancel in their taps)
+static const float SH_SIGN[NL] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f};
 static const float LINE_MS[NL] = {31.3f, 37.9f, 41.3f, 47.1f, 53.9f, 61.7f, 67.3f, 79.1f};
 static const float AP_MS[2][NAP] = {{4.77f, 3.59f, 12.73f, 9.31f}, {4.31f, 3.83f, 11.97f, 9.83f}};
 static const float BLOOM_MS[2][NAP] = {{89.3f, 131.7f, 173.1f, 211.9f}, {97.1f, 127.3f, 181.9f, 205.3f}};
@@ -141,6 +144,7 @@ void space_clear(IsonSpace *s)
     }
     s->hpL = s->hpR = s->hpIn[0] = s->hpIn[1] = 0.0f;
     s->tiltL = s->tiltR = 0.0f;
+    s->shLp1 = s->shLp2 = s->shHp = s->shHpIn = 0.0f;
 }
 
 void space_set_rate(IsonSpace *s, float rate)
@@ -252,6 +256,10 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
     float scale = SIZE_[m];
     if (m <= SPACE_CHURCH) scale *= 0.6f + 0.8f * param; // ROOM, HALL, CHURCH: SIZE
     const float rt = space_time_seconds(m, s->p[SP_TIME]);
+    // SHIMMER: the share of each pass round the room that goes up an octave, so that at 100 the tail climbs about
+    // several octaves over its length (TIME): a pass lasts the lines' mean length
+    const float passT = 52.0f * scale / 1000.0f;
+    const float shAmt = (m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? sqrtf(fminf(0.5f, param * 8.0f * passT / rt)) : 0.0f;
     const float diff = DIFF[m];
     // the lines, their feedback (RT60) and their damping (COLOR: 1.5 .. 24 kHz)
     float len[NL], g[NL];
@@ -260,7 +268,7 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         g[i] = powf(10.0f, -3.0f * (len[i] / sr) / rt);
     }
     const float color = s->p[SP_COLOR];
-    const float dampHz = 1500.0f * powf(2.0f, color * 4.0f);
+    const float dampHz = 1500.0f * powf(2.0f, color * 4.0f) * ((m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? 1.0f + param : 1.0f);
     float damp = 1.0f - expf(-TWO_PI * dampHz / sr);
     // movement: depth up to 2.5 ms (ETHEREAL twice that); rate 0.2 .. 1.2 Hz (ETHEREAL: its MOD RATE, 0.1 .. 7 Hz)
     const float depth = s->p[SP_MOD] * 2.5f * ms * (m == SPACE_ETHEREAL ? 2.0f : 1.0f) * MOVE[m] / 1.0f;
@@ -277,20 +285,25 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         }
     const float bloomG = 0.45f + 0.35f * param;
     // shimmer: how much of the tail comes back an octave (and a fifth) up
-    const float shAmt = (m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? param * 0.42f : 0.0f;
+    const float shLpA = 1.0f - expf(-TWO_PI * 0.2f * sr / sr);   // (a fifth of the rate: an octave up stays under half of it)
+    const float shHpA = expf(-TWO_PI * 180.0f / sr);
     const float shW = 120.0f * ms;
     // tilt (COLOR) on the reverb: -10 .. +10 dB around 900 Hz
     const float tilt = (color - 0.5f) * 2.0f;
     const float gHi = powf(10.0f, tilt * 0.5f), gLo = powf(10.0f, -tilt * 0.5f);
     const float tiltA = 1.0f - expf(-TWO_PI * 900.0f / sr);
-    // swell: SENSITIVITY sets how far above the room's level a note must rise; PRE-DELAY how slowly it swells
+    // swell: a note after a silence, or a new attack inside a phrase, fades in from nothing over PRE-DELAY's time.
+    // SENSITIVITY: the level a note must reach (-30 dB .. -66 dB), and how far an attack must rise above the dip just
+    // before it (x3 .. x1.6: a tongued note's dip)
     const float swellStep = 1.0f / (space_predelay_ms(m, s->p[SP_PREDELAY]) * ms);
-    const float sens = 1.5f + 6.0f * (1.0f - param);
-    const float envA = 1.0f - expf(-1.0f / (0.004f * sr)), envR = 1.0f - expf(-1.0f / (0.12f * sr));
-    const float slowA = 1.0f - expf(-1.0f / (0.6f * sr));
+    const float thr = powf(10.0f, (-30.0f - 36.0f * param) / 20.0f), thrLow = thr * 0.5f;
+    const float attackK = 3.0f - 1.4f * param;
+    const float fastA = 1.0f - expf(-1.0f / (0.002f * sr)), fastR = 1.0f - expf(-1.0f / (0.03f * sr));
+    const float midA = 1.0f - expf(-1.0f / (0.1f * sr)); // the dip: the lowest of the last ~100 ms
+    const int refractory = (int)(0.15f * sr);
     // reverse: windows of LENGTH (0.25 .. 2 s)
     const float rvW = (0.25f + 1.75f * param) * sr;
-    // gains, smoothed: GAIN (0.5 = 0 dB, 1 = +12 dB), MIX (0.5: both whole), the pedal on or off, HOLD
+    // gains, smoothed: GAIN (0.5 = 0 dB, 1 = +12 dB), MIX (0.5: both whole), the reverb on or off, HOLD
     const float on = s->p[SP_ON] > 0.5f ? 1.0f : 0.0f;
     const float gainT = 4.0f * s->p[SP_GAIN] * s->p[SP_GAIN];
     const float mix = s->p[SP_MIX];
@@ -307,25 +320,30 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         s->gWet += (wetT - s->gWet) * sm; // (off, the tail rings out: no input reaches it)
         s->hold += (holdT - s->hold) * sm;
         float xl = inL ? inL[t] * s->gIn : 0.0f, xr = inR ? inR[t] * s->gIn : 0.0f;
-        // SWELL: a new note (the level well above the room's) starts its swell from silence
+        // SWELL: a new note starts its swell from silence
         if (m == SPACE_SWELL) {
             float a = 0.5f * (fabsf(xl) + fabsf(xr));
-            s->envFast += (a - s->envFast) * (a > s->envFast ? envA : envR);
-            s->envSlow += (s->envFast - s->envSlow) * slowA;
-            if (s->envFast > s->envSlow * sens + 1e-4f) {
-                if (s->below) s->swell = 0.0f;
+            s->envFast += (a - s->envFast) * (a > s->envFast ? fastA : fastR);
+            if (s->envFast < s->envMid) s->envMid = s->envFast; // (envMid: the dip, rising back slowly)
+            else s->envMid += (s->envFast - s->envMid) * midA;
+            if (s->refractory > 0) s->refractory--;
+            if (s->envFast < thrLow) s->below = 1;
+            int fresh = s->below && s->envFast > thr;                                      // after a silence
+            int attack = s->refractory == 0 && s->envFast > thr && s->envFast > s->envMid * attackK; // tongued
+            if (fresh || attack) {
+                s->swell = 0.0f;
                 s->below = 0;
-            } else if (s->envFast < s->envSlow * 1.1f + 1e-5f) {
-                s->below = 1;
+                s->refractory = refractory;
             }
-            if (s->swell < 1.0f) s->swell = fminf(1.0f, s->swell + swellStep);
+            if (s->below) s->swell = 0.0f; // (silent: held at nothing, so a note's first moment does not slip through)
+            else if (s->swell < 1.0f) s->swell = fminf(1.0f, s->swell + swellStep);
             float sg = s->swell * s->swell;
             xl *= sg;
             xr *= sg;
         }
         float a = fmaxf(fabsf(xl), fabsf(xr));
         if (a > inPeak) inPeak = a;
-        // into the reverb: nothing while HOLD holds the tail, nor while the pedal is off (its tail rings out)
+        // into the reverb: nothing while HOLD holds the tail, nor while the reverb is off (its tail rings out)
         float feed = on * (1.0f - s->hold);
         // low cut (one-pole high-pass), pre-delay
         s->hpL = hpA * (s->hpL + xl - s->hpIn[0]);
@@ -360,12 +378,22 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
                     f[j] = x + y;
                     f[j + h] = x - y;
                 }
-        // SHIMMER: the tail, an octave (and a fifth) up, back into the room
-        float shIn = 0.0f;
+        // SHIMMER: on each pass round the room a share of the tail goes up an octave (and a fifth): the feedback is
+        // split, sqrt(1 - a^2) of it as it was and a of it shifted, so every pass keeps its energy (times the room's
+        // own decay) and the tail keeps its length; it rises, it never runs away. Low-passed before the shifter (an
+        // octave up of what lies above a quarter of the rate would fold back down), high-passed after.
+        const float norm = 0.35355339f; // 1 / sqrt(8)
+        float fb[NL];
+        for (int i = 0; i < NL; i++) fb[i] = f[i] * norm;
+        const float sa = shAmt * (1.0f - holdG); // (HOLD keeps the tail as it is: no more octaves)
+        float S = 0.0f;
         if (shAmt > 0.0f) {
             float mono = 0.0f;
-            for (int i = 0; i < NL; i++) mono += o[i];
-            ring_push(&s->sh, mono * 0.125f);
+            for (int i = 0; i < NL; i++) mono += SH_SIGN[i] * fb[i];
+            mono *= 0.35355339f;
+            s->shLp1 += (mono - s->shLp1) * shLpA;
+            s->shLp2 += (s->shLp1 - s->shLp2) * shLpA;
+            ring_push(&s->sh, s->shLp2);
             int nsh = m == SPACE_SHIMMER5 ? 2 : 1;
             for (int k = 0; k < nsh; k++) {
                 float ratio = k == 0 ? 2.0f : 1.4983f;
@@ -373,18 +401,18 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
                     float *d = &s->shD[k][h];
                     *d -= (ratio - 1.0f) / shW;
                     if (*d < 0.0f) *d += 1.0f;
-                    shIn += ring_read(&s->sh, 2.0f + *d * shW) * sinf(3.14159265f * *d) / (float)nsh;
+                    S += ring_read(&s->sh, 2.0f + *d * shW) * sinf(3.14159265f * *d); // (two heads, sin and cos: their powers add to one)
                 }
             }
-            // linear, and the loop's own feedback turned down by as much: the octaves take their share of the tail,
-            // they never add to it (a soft clip only as a guard)
-            shIn = shIn * shAmt * 2.0f * (1.0f - holdG); // (HOLD keeps the tail as it is: no more octaves)
-            shIn = shIn / (1.0f + fabsf(shIn));
+            if (nsh == 2) S *= 0.7071f;
+            s->shHp = shHpA * (s->shHp + S - s->shHpIn);
+            s->shHpIn = S;
+            S = s->shHp;
         }
-        const float norm = 0.35355339f * (1.0f - shAmt * 1.1f * (1.0f - holdG)); // 1 / sqrt(8), less the shimmer's share
+        const float keep = sqrtf(1.0f - sa * sa);
         for (int i = 0; i < NL; i++) {
-            float inj = (i < NL / 2 ? v[0] : v[1]) * ((i & 1) ? -0.5f : 0.5f) + shIn * 0.5f;
-            ring_push(&s->line[i], f[i] * norm + inj);
+            float inj = (i < NL / 2 ? v[0] : v[1]) * ((i & 1) ? -0.5f : 0.5f);
+            ring_push(&s->line[i], fb[i] * keep + sa * SH_SIGN[i] * S + inj);
         }
         float wl = o[0] - o[2] + o[4] - o[6] + 0.5f * (o[1] + o[7]);
         float wr = o[1] - o[3] + o[5] - o[7] + 0.5f * (o[2] + o[6]);

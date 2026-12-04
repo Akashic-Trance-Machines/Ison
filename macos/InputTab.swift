@@ -1,19 +1,19 @@
 import DroneDSP
 import SwiftUI
 
-// MARK: - The INPUT tab: what you play over the drone (a flute, a voice), and its reverb pedal
+// MARK: - The INPUT tab: what you play over the drone (a flute, a voice), and its reverb
 
 struct InputTab: View {
     var body: some View {
         HStack(alignment: .top, spacing: Layout.gap) {
             InputModule()
-            PedalModule()
+            ReverbModule()
         }
     }
 }
 
-/// The pedal's knobs: as a deck's knob looks, on the pedal's own settings (no LFOs reach them).
-struct PedalKnob: View {
+/// The input reverb's knobs: as a deck's knob looks, on the reverb's own settings (no LFOs reach them).
+struct InputKnob: View {
     @EnvironmentObject var m: SynthModel
     let id: Int
     let label: String
@@ -25,7 +25,7 @@ struct PedalKnob: View {
     var body: some View {
         var lo: Float = 0, hi: Float = 1
         space_range(Int32(id), &lo, &hi)
-        let v = m.pedal[id]
+        let v = m.inputFx[id]
         let norm = CGFloat((v - lo) / (hi - lo))
         let st = self.st
         return VStack(spacing: 1) {
@@ -39,11 +39,11 @@ struct PedalKnob: View {
                             if st.start == nil { st.start = Float(norm) }
                             let fine: Float = NSEvent.modifierFlags.contains(.shift) ? 0.2 : 1
                             let d = Float(g.translation.width - g.translation.height) / 220 * fine
-                            m.setPedal(id, lo + min(max((st.start ?? 0) + d, 0), 1) * (hi - lo))
+                            m.setInputFx(id, lo + min(max((st.start ?? 0) + d, 0), 1) * (hi - lo))
                         }
                         .onEnded { _ in st.start = nil }
                 )
-                .onTapGesture(count: 2) { m.setPedal(id, SP.defaults[id]) }
+                .onTapGesture(count: 2) { m.setInputFx(id, SP.defaults[id]) }
                 .onHover { st.hover = $0 }
             Text(label).font(Theme.label(10, .heavy)).tracking(0.6).foregroundColor(Theme.p.deckText).lineLimit(1).fixedSize()
             Text(format?(v) ?? Names.pct(Float(norm)))
@@ -52,8 +52,8 @@ struct PedalKnob: View {
     }
 }
 
-/// A footswitch: a round metal button, its LED above.
-struct Footswitch: View {
+/// A round metal switch, its LED above.
+struct RoundSwitch: View {
     let label: String
     let on: Bool
     var tint: Color = Theme.b
@@ -127,7 +127,7 @@ struct InputModule: View {
             InputMeters()
         } deck: {
             HStack(spacing: 14) {
-                PedalKnob(id: SP.gain, label: "GAIN", tint: tint) { v in
+                InputKnob(id: SP.gain, label: "GAIN", tint: tint) { v in
                     v <= 0.001 ? "off" : String(format: "%+.0f dB", 20 * log10(4 * v * v))
                 }
             }
@@ -192,9 +192,9 @@ struct InputMeters: View {
     }
 }
 
-// MARK: the pedal
+// MARK: the reverb
 
-struct PedalModule: View {
+struct ReverbModule: View {
     @EnvironmentObject var m: SynthModel
 
     static let about = [
@@ -222,13 +222,13 @@ struct PedalModule: View {
 
     var body: some View {
         let tint = Theme.lfo(0)
-        let model = Int(m.pedal[SP.model])
-        let on = m.pedal[SP.on] > 0.5, hold = m.pedal[SP.hold] > 0.5
+        let model = Int(m.inputFx[SP.model])
+        let on = m.inputFx[SP.on] > 0.5, hold = m.inputFx[SP.hold] > 0.5
         Module(title: "INPUT REVERB", accent: tint, width: Layout.total - Layout.module - Layout.gap, displayHeight: 150) {
-            Text("A PEDAL FOR WHAT YOU PLAY").font(Theme.label(9, .bold)).foregroundColor(Theme.dim)
+            EmptyView()
         } fields: {
             ForEach(0..<SP.models.count, id: \.self) { i in
-                Button { m.setPedal(SP.model, Float(i)) } label: {
+                Button { m.setInputFx(SP.model, Float(i)) } label: {
                     Text(SP.models[i]).font(Theme.label(10, .heavy)).tracking(0.4)
                         .foregroundColor(i == model ? Theme.p.display : Theme.dim)
                         .padding(.horizontal, 6).frame(height: 20)
@@ -238,36 +238,36 @@ struct PedalModule: View {
             }
         } display: {
             ZStack(alignment: .leading) {
-                PedalTail()
+                ReverbTail()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(SP.models[model]).font(Theme.label(40, .black)).tracking(3).foregroundColor(on ? tint : Theme.dim)
                     Text(Self.about[min(model, Self.about.count - 1)]).font(Theme.label(13, .semibold)).foregroundColor(Theme.text)
-                    Text(on ? (hold ? "HOLD: the tail stays, the input plays on dry" : "") : "BYPASSED: the input as it is, the tail rings out")
+                    Text(on ? (hold ? "HOLD: the tail stays, the input plays on dry" : "") : "REVERB OFF: the input as it is, the tail rings out")
                         .font(Theme.label(11, .heavy)).foregroundColor(hold ? tint : Theme.dim)
                 }
                 .padding(.horizontal, 16)
             }
         } deck: {
             HStack(alignment: .bottom, spacing: 18) {
-                PedalKnob(id: SP.param, label: SP.paramName(model), tint: tint) { Self.paramText(model, $0) }
-                PedalKnob(id: SP.time, label: "TIME", tint: tint) { String(format: "%.1f s", space_time_seconds(Int32(model), $0)) }
-                PedalKnob(id: SP.predelay, label: model == Int(SPACE_SWELL) ? "SWELL" : "PRE-DELAY", tint: tint) {
+                InputKnob(id: SP.param, label: SP.paramName(model), tint: tint) { Self.paramText(model, $0) }
+                InputKnob(id: SP.time, label: "TIME", tint: tint) { String(format: "%.1f s", space_time_seconds(Int32(model), $0)) }
+                InputKnob(id: SP.predelay, label: model == Int(SPACE_SWELL) ? "SWELL" : "PRE-DELAY", tint: tint) {
                     let ms = space_predelay_ms(Int32(model), $0)
                     return ms >= 1000 ? String(format: "%.1f s", ms / 1000) : String(format: "%.0f ms", ms)
                 }
-                PedalKnob(id: SP.color, label: "COLOR", tint: tint) { String(format: "%+.0f", ($0 - 0.5) * 20) }
-                PedalKnob(id: SP.mod, label: "MOD", tint: tint)
-                PedalKnob(id: SP.mix, label: "MIX", tint: tint)
+                InputKnob(id: SP.color, label: "COLOR", tint: tint) { String(format: "%+.0f", ($0 - 0.5) * 20) }
+                InputKnob(id: SP.mod, label: "MOD", tint: tint)
+                InputKnob(id: SP.mix, label: "MIX", tint: tint)
                 Spacer().frame(width: 20)
-                Footswitch(label: on ? "ON" : "BYPASS", on: on, tint: tint) { m.togglePedal(SP.on) }
-                Footswitch(label: "HOLD", on: hold, tint: Theme.p.seq) { m.togglePedal(SP.hold) }
+                RoundSwitch(label: on ? "REVERB ON" : "REVERB OFF", on: on, tint: tint) { m.toggleInputFx(SP.on) }
+                RoundSwitch(label: "HOLD", on: hold, tint: Theme.p.seq) { m.toggleInputFx(SP.hold) }
             }
         }
     }
 }
 
 /// The reverb's level over the last seconds, behind the model's name.
-struct PedalTail: View {
+struct ReverbTail: View {
     @EnvironmentObject var m: SynthModel
     @StateObject private var h = LevelHistory()
 
@@ -276,7 +276,7 @@ struct PedalTail: View {
             Canvas { ctx, size in
                 _ = date
                 drawGrid(&ctx, size, cols: 16, rows: 4)
-                // (InputMeters takes the peaks; this one follows the pedal's own tail through the engine's meter)
+                // (InputMeters takes the peaks; this one follows the reverb's tail through the model's last look)
                 var p = Path()
                 let pts = h.wet
                 p.move(to: CGPoint(x: 0, y: size.height))

@@ -16,11 +16,11 @@ class IsonProcessor extends AudioWorkletProcessor {
     this.oscs = x.drone_osc_per_voice();
     this.scratch = x.malloc(4096);
     this.wave = x.malloc(64 * 4);
-    // the input pedal (core/space.c): the microphone through its reverb, added to the drone
+    // the input reverb (core/space.c): the microphone through it, added to the drone
     this.space = x.space_create(sampleRate, sampleRate);
     this.IL = x.malloc(128 * 4);
     this.IR = x.malloc(128 * 4);
-    (o.pedal || []).forEach((v, i) => x.space_set(this.space, i, v));
+    (o.inputFx || []).forEach((v, i) => x.space_set(this.space, i, v));
     this.apply(o.state, false);
     x.drone_prepare(this.e);
     this.every = Math.round(sampleRate / 30 / 128);   // blocks between two frames for the page
@@ -55,7 +55,7 @@ class IsonProcessor extends AudioWorkletProcessor {
     else if (m.t === "mod") x.drone_set_lfo_mod(e, m.lfo, m.id, m.a);
     else if (m.t === "load") this.apply(m.state, m.morph);
     else if (m.t === "layers") x.drone_set_max_layers(e, m.n);
-    else if (m.t === "pedal") x.space_set(this.space, m.id, m.v);
+    else if (m.t === "inputfx") x.space_set(this.space, m.id, m.v);
   }
 
   frame() {
@@ -105,7 +105,7 @@ class IsonProcessor extends AudioWorkletProcessor {
     for (let at = 0; at < frames; at += 128) {
       const k = Math.min(128, frames - at);
       x.drone_render(this.e, this.L, this.R, k);
-      // the microphone (silence when there is none: the pedal's tail rings out)
+      // the microphone (silence when there is none: the reverb's tail rings out)
       const il = this.f32(this.IL, k), ir = this.f32(this.IR, k);
       if (inp.length) {
         il.set(inp[0].subarray(at, at + k));

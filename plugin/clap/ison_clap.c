@@ -34,8 +34,8 @@ typedef struct {
     const clap_host_t *host;
     const clap_host_params_t *host_params;
     DroneEngine *eng;
-    IsonSpace *space;          // the input pedal: the side chain input through its reverb, added to the drone
-    float *zeros;              // (no input connected: silence into the pedal, so its tail rings out)
+    IsonSpace *space;          // the input reverb: the side chain input through its reverb, added to the drone
+    float *zeros;              // (no input connected: silence into the reverb, so its tail rings out)
     void *model;
     void *view;
     float told[DP_COUNT];     // each parameter's value as the host last heard it (from us or from it)
@@ -186,7 +186,7 @@ static clap_process_status ison_process(const clap_plugin_t *p, const clap_proce
         }
         s->gain = g;
     }
-    // the side chain (a flute, a voice) through the input pedal, added; the FM-1 playing the drone mutes only the drone
+    // the side chain (a flute, a voice) through the input reverb, added; the FM-1 playing the drone mutes only the drone
     const float *inL = s->zeros, *inR = s->zeros;
     if (pr->audio_inputs_count > 0 && pr->audio_inputs[0].channel_count > 0 && pr->audio_inputs[0].data32) {
         inL = pr->audio_inputs[0].data32[0];
@@ -207,7 +207,7 @@ static bool ap_get(const clap_plugin_t *p, uint32_t i, bool is_input, clap_audio
 {
     (void)p;
     if (i != 0) return false;
-    if (is_input) { // a side chain: what you play into the input pedal
+    if (is_input) { // a side chain: what you play into the input reverb
         info->id = 1;
         snprintf(info->name, sizeof info->name, "Input (flute, voice)");
         info->flags = 0;

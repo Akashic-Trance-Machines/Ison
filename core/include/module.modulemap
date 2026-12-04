@@ -1,4 +1,4 @@
-// The core for Swift (the macOS app and the plugin): the engine and the input pedal.
+// The core for Swift (the macOS app and the plugin): the engine and the input reverb.
 module DroneDSP {
     header "dronedsp.h"
     header "ison_space.h"
