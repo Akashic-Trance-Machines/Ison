@@ -36,6 +36,7 @@
       <li><a href="#lfo">LFOs and the matrix</a></li>
       <li><a href="#key">Key and chords</a></li>
       <li><a href="#sequencer">The sequencer</a></li>
+      <li><a href="#input">Input and its reverb</a></li>
       <li><a href="#presets">Presets</a></li>
       <li><a href="#settings">Settings</a></li>
       <li><a href="#plugins">The plugins</a></li>
@@ -161,6 +162,38 @@
       of the scale, pushed or pulled an octave. Patterns such as I–IV–V–vi set all the steps at once. Set the
       <b>BPM</b>, the beats per step and the length, and switch it on. Each voice follows it (its SEQ switch) or
       holds the root. Each chord fades in singer by singer over the glide time, and the breathing goes on through it.</p>
+
+    <h2 id="input">Input and its reverb</h2>
+    <p>Play a flute, sing or play any instrument into Ison, and it sounds over the drone through a reverb pedal of
+      its own. The <b>INPUT</b> tab holds it, in the Mac app and the plugins; in the browser it is the
+      <b>Input · Reverb</b> page. The FM-1 has no audio input, so it has no pedal. The pedal is kept apart from the
+      drone's presets, as a pedal on the floor would be.</p>
+    <ul>
+      <li><b>Mac app</b>: switch the input <b>ON</b>, pick the device (a USB microphone, an audio interface) and its
+        input: 1, 2, or 1 + 2 in stereo. macOS asks once whether Ison may use the microphone.</li>
+      <li><b>Plugins</b>: Ison has a side-chain input. Send your flute's track to it (Logic: the side-chain menu at the
+        top of the plugin window; Bitwig, Reaper: route the track to Ison's input).</li>
+      <li><b>Browser</b>: tap <b>Mic</b>; the browser asks for the microphone. Pick another input with <b>Input</b>.</li>
+      <li>Use headphones, or keep the microphone away from the speakers: they would ring back into it.</li>
+      <li>When the FM-1 plays the drone and the Mac is silent, the input and its reverb still play on the Mac.</li>
+    </ul>
+    <table>
+      <tr><th>Control</th><th>What it does</th></tr>
+      <tr><td>GAIN</td><td>The input's level, from off to +12 dB (the middle: as it comes). The meter shows it in
+        teal, the reverb in violet.</td></tr>
+      <tr><td>Model</td><td>Room, Hall, Church, Plate, Shimmer, Shimmer 5th, Ethereal, Bloom, Swell, Reverse.</td></tr>
+      <tr><td>TIME</td><td>How long the tail lasts, over the model's range (a room up to 2.5 s, the shimmers up to 20 s).</td></tr>
+      <tr><td>PRE-DELAY</td><td>A pause before the reverb, up to half a second. In SWELL it is the swell: how slowly
+        each new note fades in.</td></tr>
+      <tr><td>COLOR</td><td>Dark to bright; the middle is flat.</td></tr>
+      <tr><td>MOD</td><td>How much the tail moves and wavers.</td></tr>
+      <tr><td>MIX</td><td>0: only the input; the middle: the input and the reverb both whole; 100: only the reverb.</td></tr>
+      <tr><td>The model's knob</td><td>SIZE (Room, Hall, Church), LOW CUT (Plate), SHIMMER (how much of the tail
+        rises an octave, and in Shimmer 5th a fifth), MOD RATE (Ethereal), BLOOM, SENSITIVITY (Swell: how loud a new
+        note must be to swell again), LENGTH (Reverse).</td></tr>
+      <tr><td>ON</td><td>The pedal on or bypassed: bypassed, the input plays as it is and the tail rings out.</td></tr>
+      <tr><td>HOLD</td><td>Holds the tail for ever and lets the input go of it: play over your own frozen chord.</td></tr>
+    </table>
 
     <h2 id="presets">Presets</h2>
     <p>The factory presets: Init, Monks in a Cave, Overtone Singer, Shruti Box, Glass Choir, Kaval D Hijaz and
