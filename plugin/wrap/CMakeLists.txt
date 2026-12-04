@@ -3,7 +3,7 @@
 # each one stands alone. plugin/build_plugins.sh runs this with ISON_CLAP set to the built Ison.clap.
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "")
-project(IsonPlugins VERSION 1.0.0 LANGUAGES C CXX OBJC OBJCXX)
+project(IsonPlugins VERSION 1.1.0 LANGUAGES C CXX OBJC OBJCXX)
 # the VST3 SDK builds as C++17, Apple's AudioUnitSDK as C++20: build_plugins.sh configures one build of each
 set(ISON_FORMAT "vst3" CACHE STRING "vst3 or auv2")
 if (ISON_FORMAT STREQUAL "auv2")

@@ -55,7 +55,7 @@ static const clap_plugin_descriptor_t DESC = {
     .url = "https://akashic-trance-machines.github.io/Ison/",
     .manual_url = "https://akashic-trance-machines.github.io/Ison/manual/",
     .support_url = "https://github.com/Akashic-Trance-Machines/Ison/issues",
-    .version = "1.0.0",
+    .version = "1.1.0",
     .description = "A two-voice drone: a swarm and a breathing vowel choir",
     .features = FEATURES,
 };

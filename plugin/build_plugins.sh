@@ -35,8 +35,8 @@ cat > "$CLAP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.akashictrancemachines.ison.clap</string>
     <key>CFBundleExecutable</key><string>Ison</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict>
 </plist>
