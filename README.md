@@ -1,6 +1,6 @@
 # Ison
 
-**A drone choir**: a two-voice drone synth to sing or play over. It runs as a macOS app, as AU, VST3 and CLAP plugins, and as firmware for the M-VAVE FM-1 (`fm1/`). All of them share one DSP core (`core/`), so they have the same sound, the same parameters and the same presets.
+**A drone choir**: a two-voice drone synth to sing or play over. It runs as a macOS app, as Audio Unit (v2 and v3), VST3 and CLAP plugins, and as firmware for the M-VAVE FM-1 (`fm1/`). All of them share one DSP core (`core/`), so they have the same sound, the same parameters and the same presets.
 
 **Site, manual and the FM-1 version in the browser: <https://akashic-trance-machines.github.io/Ison/>**
 
@@ -25,7 +25,7 @@ The *ison* is the note the choir holds under Byzantine chant. Ison started from 
 | --- | --- |
 | `core/` | The shared DSP core. It is float-only and works without libm (`DRONE_NO_LIBM`). All its memory is one block (230 KB at 44.1 kHz). The factory presets are in `drone_presets.c`. |
 | `app/` | The macOS app's entry point. |
-| `plugin/` | The CLAP plugin (`plugin/clap/ison_clap.c`) and the VST3 / AU wrappers around it (`plugin/wrap`, clap-wrapper). |
+| `plugin/` | The CLAP plugin (`plugin/clap/ison_clap.c`), the VST3 / AUv2 wrappers around it (`plugin/wrap`, clap-wrapper) and the Audio Unit v3 (`plugin/auv3`, an app extension inside Ison.app). |
 | `site-src/` | The documentation site's own pages (`tools/make_docs.sh` puts the site together). |
 | `macos/` | IsonKit: the SwiftUI face and model the app and the plugins share, the AVAudioEngine host, the FM-1 link and installer. Its layout borrows Serum 2's: a top bar with tabs (VOICES, MATRIX, SEQUENCER), modules with a dark display over a lighter deck of knobs, and the LFOs always at the bottom. It has a dark theme (warm greys) and a light one (desert). |
 | `fm1/` | The FM-1 firmware app, built on [fm1-base](https://github.com/charlesvestal/fm1-base). |
@@ -85,7 +85,22 @@ The first run fetches the CLAP SDK, clap-wrapper, the VST3 SDK and Apple's Audio
 
 - Every engine parameter is automatable; the knobs follow the host.
 - A MIDI note sets the key.
-- The state holds the values, the LFO routes, the preset's name and the singers per note.
+- The state holds the values, the LFO routes, the preset's name, the singers per note and the input reverb.
+- The side-chain input ("Input (flute, voice)") goes through the input reverb and is added to the drone.
+
+### Audio Unit v3
+
+```bash
+./build_app.sh                       # build/Ison.app, with the AUv3 inside: Contents/PlugIns/IsonAU.appex
+pluginkit -a build/Ison.app/Contents/PlugIns/IsonAU.appex   # or open Ison.app once
+```
+
+The AUv3 is an app extension in Ison.app, so it comes with the app: open the app once and macOS registers it (hosts list it as *Ison (AUv3)*). It is `aumu Isn3 AkTM`, apart from the AUv2's `aumu Ison AkTM`, so both can be installed. clap-wrapper makes AUv3s only with Xcode's CMake generator, so this one is native: an `AUAudioUnit` in Objective-C (`plugin/auv3`) around the same engine and input reverb, rendering as the CLAP does, with the same face and state (`macos/PluginBridge.swift`). SwiftPM builds it with the Command Line Tools (the `IsonAU` target); `build_app.sh` puts it in the app.
+
+- The same parameters, note-to-key, side-chain input and mute (the FM-1 playing) as the other plugins.
+- `fullState` carries the other plugins' state (JSON), so a host's projects and its own user presets keep the whole sound. The factory presets are the app's.
+- It runs in the app sandbox, which macOS asks of an Audio Unit extension before it registers one, and is signed ad hoc like the app. Hosts run it in a process of its own.
+- `pluginkit -m -v | grep -i ison` lists it, `auval -v aumu Isn3 AkTM` passes, and it loads in GarageBand (10.4.15) with its whole window. After a rebuild, register it again (`pluginkit -a`, or open the app).
 
 ## Documentation site
 

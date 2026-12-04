@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Ison AUv3</string>
+    <key>CFBundleDisplayName</key><string>Ison</string>
+    <key>CFBundleIdentifier</key><string>com.akashictrancemachines.ison.auv3</string>
+    <key>CFBundleExecutable</key><string>IsonAU</string>
+    <key>CFBundlePackageType</key><string>XPC!</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key><string>com.apple.AudioUnit-UI</string>
+        <key>NSExtensionPrincipalClass</key><string>IsonViewController</string>
+        <key>NSExtensionAttributes</key>
+        <dict>
+            <key>AudioComponents</key>
+            <array>
+                <dict>
+                    <!-- apart from the Audio Unit v2 (aumu Ison AkTM): its own subtype -->
+                    <key>type</key><string>aumu</string>
+                    <key>subtype</key><string>Isn3</string>
+                    <key>manufacturer</key><string>AkTM</string>
+                    <key>name</key><string>Akashic Trance Machines: Ison (AUv3)</string>
+                    <key>description</key><string>A two-voice drone: a swarm and a breathing vowel choir</string>
+                    <key>version</key><integer>65536</integer>
+                    <key>factoryFunction</key><string>IsonViewController</string>
+                    <key>sandboxSafe</key><true/>
+                    <key>tags</key><array><string>Synthesizer</string></array>
+                </dict>
+            </array>
+        </dict>
+    </dict>
+</dict>
+</plist>

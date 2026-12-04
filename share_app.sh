@@ -25,6 +25,7 @@ Een M-VAVE FM-1 met de Ison-firmware koppelt zich vanzelf via USB.
 Plugins (map Plugins): zet Ison.component in ~/Library/Audio/Plug-Ins/Components, Ison.vst3 in ~/Library/Audio/Plug-Ins/VST3
 en Ison.clap in ~/Library/Audio/Plug-Ins/CLAP (in Finder: Ga > Ga naar map...). Ook daar vraagt macOS de eerste keer
 toestemming via Privacy en beveiliging.
+De app heeft ook een Audio Unit v3 in zich: open Ison.app een keer, dan staat "Ison (AUv3)" in Logic en GarageBand.
 
 ENGLISH
 1. Drag "Ison.app" into the Applications folder.
@@ -36,6 +37,7 @@ An M-VAVE FM-1 running the Ison firmware links itself over USB.
 Plugins (the Plugins folder): put Ison.component in ~/Library/Audio/Plug-Ins/Components, Ison.vst3 in
 ~/Library/Audio/Plug-Ins/VST3 and Ison.clap in ~/Library/Audio/Plug-Ins/CLAP (Finder: Go > Go to Folder...). macOS asks
 for these the first time too, in Privacy & Security.
+The app holds an Audio Unit v3 too: open Ison.app once and "Ison (AUv3)" is in Logic and GarageBand.
 
 Manual: https://akashic-trance-machines.github.io/Ison/manual/
 TXT
