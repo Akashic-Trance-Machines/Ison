@@ -100,7 +100,7 @@ The AUv3 is an app extension in Ison.app, so it comes with the app: open the app
 - The same parameters, note-to-key, side-chain input and mute (the FM-1 playing) as the other plugins.
 - `fullState` carries the other plugins' state (JSON), so a host's projects and its own user presets keep the whole sound. The factory presets are the app's.
 - It runs in the app sandbox, which macOS asks of an Audio Unit extension before it registers one, and is signed ad hoc like the app. Hosts run it in a process of its own.
-- `pluginkit -m -v | grep -i ison` lists it, and `auval -v aumu Isn3 AkTM` passes. After a rebuild, register it again (`pluginkit -a`, or open the app).
+- `pluginkit -m -v | grep -i ison` lists it, `auval -v aumu Isn3 AkTM` passes, and it loads in GarageBand (10.4.15) with its whole window. After a rebuild, register it again (`pluginkit -a`, or open the app).
 
 ## Documentation site
 
