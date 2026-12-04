@@ -364,6 +364,7 @@ struct DroneEngine {
     Voice voice[2];
     Reverb rev;
     float masterPrev, power;
+    float inChoirPrev, inRevPrev; // audio from outside: its gains at the end of the last block
     float dcX[2], dcY[2], limEnv;
     float peak;
 };
@@ -1002,6 +1003,22 @@ void drone_get_formants(const DroneEngine *e, int voice, float *hz, float *amp, 
     }
 }
 
+void drone_seq_locate(DroneEngine *e, float beat)
+{
+    int len = (int)e->eff[DP_SEQ_LEN];
+    float beats = e->eff[DP_SEQ_BEATS];
+    if (len < 1) len = 1;
+    if (beats < 1.0f) beats = 1.0f;
+    float loop = beats * (float)len;
+    if (!(beat >= 0.0f)) beat = 0.0f;
+    beat -= D_FLOOR(beat / loop) * loop;
+    int step = (int)(beat / beats);
+    if (step >= len) step = len - 1;
+    e->seqStep = step;
+    e->seqBeat = beat - (float)step * beats;
+    e->seqOn = e->eff[DP_SEQ_ON] > 0.5f; // (seq_tick does not start it again from step 1)
+}
+
 int drone_get_seq_step(const DroneEngine *e) { return e->p[DP_SEQ_ON] > 0.5f ? e->seqStep : -1; }
 
 float drone_get_seq_progress(const DroneEngine *e)
@@ -1206,7 +1223,9 @@ static Osc *free_ghost(Voice *v)
     return 0;
 }
 
-static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, float *outL, float *outR)
+// xl / xr: audio from outside sung into this voice's singers (0: none), its gain moving from g0 to g1 over the block
+static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, float *outL, float *outR,
+                         const float *xl, const float *xr, float g0, float g1)
 {
     const int base = DP_VOICE_BASE + vi * DV_COUNT;
     const float *S = e->sm + base;
@@ -1476,6 +1495,15 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
         }
         float a = g->g0 * smooth3(g->env) * v->norm * (v->choir ? g->bmul : 1.0f); // (the breath it had)
         osc_render(v, g, fpg, a * g->panL, a * g->panR, bus[0], bus[1], n, invN);
+    }
+    // audio from outside (a voice, a flute) joins the singers: through the vowel bank and all that follows
+    if (xl && (g0 > 0.0f || g1 > 0.0f)) {
+        float g = g0, gs = (g1 - g0) * invN;
+        for (int s = 0; s < n; s++) {
+            bus[0][s] += xl[s] * g;
+            bus[1][s] += xr[s] * g;
+            g += gs;
+        }
     }
 
     // ---- vowel bank -------------------------------------------------------
@@ -1772,6 +1800,14 @@ int drone_migrate(const float *in, int n, float *out, int mods)
 
 void drone_render(DroneEngine *e, float *left, float *right, int frames)
 {
+    drone_render_input(e, 0, 0, 0.0f, 0.0f, left, right, frames);
+}
+
+void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float toChoir, float toReverb, float *left,
+                        float *right, int frames)
+{
+    if (!inR) inR = inL;
+    if (!inL) toChoir = toReverb = 0.0f;
 #if defined(__aarch64__)
     uint64_t fpcr;
     __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -1795,11 +1831,27 @@ void drone_render(DroneEngine *e, float *left, float *right, int frames)
         float ml[CTRL], mr[CTRL], wl[CTRL], wr[CTRL];
         memset(ml, 0, sizeof(ml));
         memset(mr, 0, sizeof(mr));
-        voice_render(e, &e->voice[0], 0, n, dt, ml, mr);
-        voice_render(e, &e->voice[1], 1, n, dt, ml, mr);
+        // the input's gains move to their new values over the block (no clicks)
+        float c0 = e->inChoirPrev, c1 = e->inChoirPrev + (toChoir - e->inChoirPrev) * (float)n / (float)frames;
+        float r0 = e->inRevPrev, r1 = e->inRevPrev + (toReverb - e->inRevPrev) * (float)n / (float)frames;
+        e->inChoirPrev = c1;
+        e->inRevPrev = r1;
+        const float *xl = inL ? inL + done : 0, *xr = inR ? inR + done : 0;
+        voice_render(e, &e->voice[0], 0, n, dt, ml, mr, 0, 0, 0.0f, 0.0f);
+        voice_render(e, &e->voice[1], 1, n, dt, ml, mr, xl, xr, c0, c1);
 
         reverb_tick(&e->rev, e->sm[DP_REV_DECAY], sr);
-        reverb_process(&e->rev, ml, mr, wl, wr, n, e->sm[DP_SHIMMER]);
+        if (xl && (r0 > 0.0f || r1 > 0.0f)) {
+            float rl[CTRL], rr[CTRL], g = r0, gs = (r1 - r0) / (float)n;
+            for (int s = 0; s < n; s++) {
+                rl[s] = ml[s] + xl[s] * g;
+                rr[s] = mr[s] + xr[s] * g;
+                g += gs;
+            }
+            reverb_process(&e->rev, rl, rr, wl, wr, n, e->sm[DP_SHIMMER]);
+        } else {
+            reverb_process(&e->rev, ml, mr, wl, wr, n, e->sm[DP_SHIMMER]);
+        }
 
         float rv = e->sm[DP_REVERB];
         float dryG = D_COS(rv * 0.4f * PI_F), wetG = D_SIN(rv * 0.5f * PI_F) * 1.3f;

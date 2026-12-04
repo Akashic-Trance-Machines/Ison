@@ -150,6 +150,10 @@ void drone_morph(DroneEngine *e, const float *values, const float *mods, float s
 
 // Renders frames of stereo audio (any frame count).
 void drone_render(DroneEngine *e, float *left, float *right, int frames);
+// The same, with audio from outside (a voice, a flute; mono: inR 0) sung into voice B's singers - through its vowel
+// bank, filter and chorus - at gain toChoir, and sent to the reverb at toReverb. The gains glide over the block.
+void drone_render_input(DroneEngine *e, const float *inL, const float *inR, float toChoir, float toReverb, float *left,
+                        float *right, int frames);
 
 // --- UI helpers -------------------------------------------------------------
 
@@ -186,6 +190,9 @@ int drone_degree_chord_semitones(int scale, int chord, int degree, int *out);
 // The triad on a scale degree: 0 major, 1 minor, 2 diminished, 3 augmented.
 int drone_triad_quality(int scale, int degree);
 // The sequencer: its step now (-1 while it is off) and how far into the step, 0..1.
+// Puts the sequencer at a place in its loop: `beat` beats after step 1 began (a DAW's song position), wrapped over
+// the loop (LENGTH x BEATS). From the audio thread, before drone_render.
+void drone_seq_locate(DroneEngine *e, float beat);
 int drone_get_seq_step(const DroneEngine *e);
 float drone_get_seq_progress(const DroneEngine *e);
 
