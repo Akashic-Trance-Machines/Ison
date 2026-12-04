@@ -23,6 +23,7 @@ public struct ContentView: View {
                 case .voices: VoicesTab()
                 case .matrix: MatrixTab()
                 case .seq: SeqTab()
+                case .input: InputTab()
                 }
             }
             .frame(width: Layout.total, height: Layout.upperHeight, alignment: .top)

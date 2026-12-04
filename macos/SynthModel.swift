@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import AppKit
 import DroneDSP
@@ -242,7 +243,21 @@ struct Route: Identifiable, Hashable {
 }
 
 enum Tab: String, CaseIterable {
-    case voices = "VOICES", matrix = "MATRIX", seq = "SEQUENCER"
+    case voices = "VOICES", matrix = "MATRIX", seq = "SEQUENCER", input = "INPUT"
+}
+
+/// The input pedal's parameters (core/include/ison_space.h).
+enum SP {
+    static let on = Int(SP_ON), gain = Int(SP_GAIN), model = Int(SP_MODEL), time = Int(SP_TIME), predelay = Int(SP_PREDELAY)
+    static let color = Int(SP_COLOR), mod = Int(SP_MOD), mix = Int(SP_MIX), param = Int(SP_PARAM), hold = Int(SP_HOLD)
+    static let count = Int(SP_COUNT)
+    static let models = (0..<Int(SPACE_NUM_MODELS)).map { String(cString: space_model_name(Int32($0))) }
+    static func paramName(_ model: Int) -> String { String(cString: space_param_name(Int32(model))) }
+    static let defaults: [Float] = {
+        var v = [Float](repeating: 0, count: Int(SP_COUNT))
+        space_defaults(&v)
+        return v
+    }()
 }
 
 // MARK: - Model
@@ -318,9 +333,10 @@ public final class SynthModel: ObservableObject {
     /// The app's model, with its own engine and audio output.
     public convenience init() { self.init(engine: nil) }
 
-    /// engine: a plugin's engine, which the plugin renders (nil: the app's own).
-    public init(engine: OpaquePointer?) {
+    /// engine: a plugin's engine, which the plugin renders (nil: the app's own); space: its input pedal.
+    public init(engine: OpaquePointer?, space: OpaquePointer? = nil) {
         isPlugin = engine != nil
+        self.space = space ?? space_create(192000, 48000)
         // a plugin's settings are its own (UserDefaults.standard there is the host's)
         store = isPlugin ? (UserDefaults(suiteName: "com.akashictrancemachines.ison.plugin") ?? .standard) : .standard
         if !isPlugin { Self.takeOldSettings() }
@@ -334,6 +350,11 @@ public final class SynthModel: ObservableObject {
         let singers = max(1, min(Int(DRONE_MAX_LAYERS), saved.object(forKey: "voices") as? Int ?? Int(DRONE_DEFAULT_LAYERS)))
         dark = isDark
         voices = singers
+        // the input pedal, as it was left (kept apart from the drone's presets, as a pedal on the floor)
+        let p = (saved.array(forKey: "pedal") as? [Double])?.map(Float.init) ?? SP.defaults
+        pedal = p.count == SP.count ? p : SP.defaults
+        inputChannel = saved.object(forKey: "inputChannel") as? Int ?? 0
+        inputDevice = saved.string(forKey: "inputDevice") ?? ""
         muteWhenLinked = saved.object(forKey: "muteWhenLinked") as? Bool ?? true
         ThemeStore.dark = isDark
         drone_set_max_layers(dsp, Int32(singers))
@@ -343,7 +364,7 @@ public final class SynthModel: ObservableObject {
             // build both voices' wavetables before the audio starts
             drone_prepare(dsp)
             do {
-                host = try AudioHost(dsp: dsp)
+                host = try AudioHost(dsp: dsp, space: self.space)
             } catch {
                 audioError = "Audio could not start: \(error.localizedDescription)"
             }
@@ -360,6 +381,10 @@ public final class SynthModel: ObservableObject {
             DispatchQueue.main.async { self?.updateMute() } // (after the link's change has landed)
         }
         if link.enabled { link.start() }
+        for i in 0..<SP.count { space_set(self.space, Int32(i), pedal[i]) } // (self.space: the parameter `space` is nil in the app)
+        if !isPlugin && store.bool(forKey: "inputOn") && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            startInput()
+        }
         flasher.onBusy = { [weak self] busy in self?.link.suspended = busy }
         flasherWatch = flasher.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
 
@@ -376,7 +401,11 @@ public final class SynthModel: ObservableObject {
 
     deinit {
         idleTimer?.invalidate()
-        if !isPlugin { drone_destroy(dsp) }
+        if !isPlugin {
+            host = nil
+            drone_destroy(dsp)
+            space_destroy(space)
+        }
     }
 
     /// The plugin goes: no more timer or MIDI (its engine is freed after this).
@@ -515,6 +544,76 @@ public final class SynthModel: ObservableObject {
         }
         presetName = name
     }
+
+    // MARK: the input and its pedal
+
+    /// The input pedal (core/space.c): the app's own, or the plugin's.
+    let space: OpaquePointer
+    @Published private(set) var pedal: [Float] = SP.defaults {
+        didSet { for i in 0..<SP.count { space_set(space, Int32(i), pedal[i]) } }
+    }
+    /// The input taken (the app: a microphone or an interface; the plugin: the host's side chain, always there).
+    @Published private(set) var inputOn = false
+    @Published var inputChannel: Int = 0 {
+        didSet { store.set(inputChannel, forKey: "inputChannel"); if inputOn { startInput() } }
+    }
+    /// The input device's UID ("": the Mac's default input).
+    @Published var inputDevice: String = "" {
+        didSet { store.set(inputDevice, forKey: "inputDevice"); if inputOn { startInput() } }
+    }
+    @Published private(set) var inputProblem: String?
+
+    func setPedal(_ id: Int, _ v: Float) {
+        var lo: Float = 0, hi: Float = 1
+        space_range(Int32(id), &lo, &hi)
+        var x = min(max(v, lo), hi)
+        if space_stepped(Int32(id)) != 0 { x = x.rounded() }
+        if pedal[id] != x { pedal[id] = x }
+        store.set(pedal.map(Double.init), forKey: "pedal")
+    }
+
+    func togglePedal(_ id: Int) { setPedal(id, pedal[id] > 0.5 ? 0 : 1) }
+
+    /// The input on or off. On asks for the microphone the first time (macOS asks the user).
+    func setInput(_ on: Bool) {
+        guard !isPlugin else { return }
+        if !on {
+            host?.stopInput()
+            inputOn = false
+            inputProblem = nil
+            store.set(false, forKey: "inputOn")
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            startInput()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { ok in
+                DispatchQueue.main.async {
+                    if ok { self.startInput() } else { self.inputProblem = "Ison may not use the microphone: allow it in System Settings → Privacy & Security → Microphone" }
+                }
+            }
+        default:
+            inputProblem = "Ison may not use the microphone: allow it in System Settings → Privacy & Security → Microphone"
+        }
+    }
+
+    private func startInput() {
+        guard let host else { return }
+        let dev = InputDevices.all().first { $0.uid == inputDevice }?.id
+        inputProblem = host.startInput(device: dev, channel: inputChannel)
+        inputOn = true
+        store.set(true, forKey: "inputOn")
+    }
+
+    /// The input's level and its reverb's, since the last look (the meters).
+    func inputLevels() -> (Float, Float) {
+        let i = space_input_peak(space), w = space_wet_peak(space)
+        lastWet = w
+        return (i, w)
+    }
+    /// The reverb's level at the last look (for a second picture of it).
+    var lastWet: Float = 0
 
     // MARK: the app's own presets
 

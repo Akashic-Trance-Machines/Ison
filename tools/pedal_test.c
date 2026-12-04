@@ -1,0 +1,145 @@
+// The input pedal (core/space.c): every model's tail lasts about as long as TIME says, nothing runs away (HOLD, the
+// shimmers at full), the output stays finite and under full scale, and what it costs.
+// Build: clang -O2 -Icore/include tools/pedal_test.c core/space.c -o pedal_test
+#include "ison_space.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <time.h>
+
+#define SR 48000
+static float il[SR], ir[SR], ol[SR], orr[SR];
+static int fails;
+
+// a model chosen fades the old one out and the new one in (30 ms): give it that time
+static void settle(IsonSpace *s)
+{
+    for (int i = 0; i < SR / 10; i++) il[i] = ir[i] = ol[i] = orr[i] = 0.0f;
+    space_process(s, il, ir, ol, orr, SR / 10);
+}
+
+// the tail of a short burst: how long until it is 60 dB under its loudest (from a 100 ms look every 50 ms)
+static float rt60(int model, float time)
+{
+    IsonSpace *s = space_create(SR, SR);
+    space_set(s, SP_MODEL, model);
+    space_set(s, SP_TIME, time);
+    space_set(s, SP_MIX, 1.0f);
+    space_set(s, SP_PREDELAY, 0.0f);
+    space_set(s, SP_MOD, 0.2f);
+    space_set(s, SP_PARAM, model == SPACE_SHIMMER || model == SPACE_SHIMMER5 ? 0.0f : 0.5f);
+    settle(s);
+    double peak = 0, t60 = -1;
+    for (int sec = 0; sec < 30 && t60 < 0; sec++) {
+        for (int i = 0; i < SR; i++) {
+            il[i] = ir[i] = (sec == 0 && i < SR / 50) ? 0.5f * sinf(i * 0.13f) : 0.0f;
+            ol[i] = orr[i] = 0.0f;
+        }
+        space_process(s, il, ir, ol, orr, SR);
+        for (int w = 0; w + SR / 10 <= SR; w += SR / 20) {
+            double e = 0;
+            for (int i = w; i < w + SR / 10; i++) e += ol[i] * ol[i] + orr[i] * orr[i];
+            e = sqrt(e / (SR / 5));
+            if (e > peak) peak = e;
+            else if (peak > 0 && e < peak * 0.001 && t60 < 0) t60 = sec + (double)w / SR;
+        }
+    }
+    space_destroy(s);
+    return (float)t60;
+}
+
+int main(void)
+{
+    printf("tails: TIME 0.5 -> seconds to -60 dB (the model's own range in brackets)\n");
+    for (int m = 0; m < SPACE_NUM_MODELS; m++) {
+        if (m == SPACE_SWELL || m == SPACE_REVERSE) continue; // (a swell and a reversed tail have no plain decay)
+        float want = space_time_seconds(m, 0.5f), got = rt60(m, 0.5f);
+        int ok = got > want * 0.4f && got < want * 2.2f;
+        printf("  %-12s want ~%5.1f s, got %5.1f s  %s\n", space_model_name(m), want, got, ok ? "ok" : "FAIL");
+        fails += !ok;
+    }
+    printf("nothing runs away: 20 s of noise at full TIME, MOD, PARAM, then HOLD for 20 s\n");
+    unsigned rng = 1;
+    for (int m = 0; m < SPACE_NUM_MODELS; m++) {
+        IsonSpace *s = space_create(192000, SR);
+        space_set(s, SP_MODEL, m);
+        space_set(s, SP_TIME, 1);
+        space_set(s, SP_MOD, 1);
+        space_set(s, SP_PARAM, 1);
+        space_set(s, SP_MIX, 1);
+        space_set(s, SP_GAIN, 0.5f);
+        settle(s);
+        float top = 0, last = 0;
+        int bad = 0;
+        clock_t t0 = clock();
+        for (int sec = 0; sec < 40; sec++) {
+            if (sec == 20) space_set(s, SP_HOLD, 1);
+            for (int i = 0; i < SR; i++) {
+                rng = rng * 1664525u + 1013904223u;
+                il[i] = ir[i] = sec < 20 ? ((float)(rng >> 9) / 8388608.0f - 1.0f) * 0.3f : 0.0f;
+                ol[i] = orr[i] = 0.0f;
+            }
+            space_process(s, il, ir, ol, orr, SR);
+            float e = 0;
+            for (int i = 0; i < SR; i++) {
+                if (!isfinite(ol[i]) || !isfinite(orr[i])) bad = 1;
+                if (fabsf(ol[i]) > top) top = fabsf(ol[i]);
+                e += ol[i] * ol[i];
+            }
+            if (sec == 39) last = sqrtf(e / SR);
+        }
+        double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC / 40.0 * 100.0;
+        int ok = !bad && top <= 1.0f && last > 1e-3f;   // still ringing 20 s into HOLD
+        printf("  %-12s peak %.2f, HOLD after 20 s %5.1f dB, %4.1f%% of one core  %s\n", space_model_name(m), top,
+               20 * log10f(last + 1e-9f), cpu, ok ? "ok" : "FAIL");
+        fails += !ok;
+        space_destroy(s);
+    }
+    printf("swell: a note that starts rises over PRE-DELAY's time\n");
+    {
+        IsonSpace *s = space_create(SR, SR);
+        space_set(s, SP_MODEL, SPACE_SWELL);
+        space_set(s, SP_MIX, 0.0f);   // only the input
+        space_set(s, SP_PREDELAY, 0.6f); // ~580 ms
+        settle(s);
+        for (int i = 0; i < SR; i++) { il[i] = ir[i] = i > SR / 2 ? 0.3f * sinf(i * 0.05f) : 0.0f; ol[i] = orr[i] = 0; }
+        space_process(s, il, ir, ol, orr, SR);
+        float early = 0, late = 0;
+        for (int i = SR / 2; i < SR / 2 + SR / 20; i++) early = fmaxf(early, fabsf(ol[i]));
+        for (int i = SR - SR / 20; i < SR; i++) late = fmaxf(late, fabsf(ol[i]));
+        int ok = early < late * 0.3f && late > 0.2f;
+        printf("  first 50 ms at %.2f, after 0.5 s at %.2f  %s\n", early, late, ok ? "ok" : "FAIL");
+        fails += !ok;
+        space_destroy(s);
+    }
+    printf("shimmer: a 440 Hz note's tail, 3 to 4 s later, at 880 Hz (an octave up) against 440 Hz\n");
+    for (int m = SPACE_HALL; m <= SPACE_SHIMMER; m += SPACE_SHIMMER - SPACE_HALL) {
+        IsonSpace *s = space_create(SR, SR);
+        space_set(s, SP_MODEL, m);
+        space_set(s, SP_TIME, 0.6f);
+        space_set(s, SP_MIX, 1.0f);
+        space_set(s, SP_PARAM, 1.0f);
+        settle(s);
+        double g[2] = {0, 0};
+        for (int sec = 0; sec < 4; sec++) {
+            for (int i = 0; i < SR; i++) {
+                il[i] = ir[i] = sec == 0 ? 0.3f * sinf(6.2831853f * 440.0f * i / SR) : 0.0f;
+                ol[i] = orr[i] = 0.0f;
+            }
+            space_process(s, il, ir, ol, orr, SR);
+            if (sec == 3)
+                for (int k = 0; k < 2; k++) {   // Goertzel at 440 and 880 Hz
+                    double w = 6.283185307 * 440.0 * (k + 1) / SR, c = 2 * cos(w), s1 = 0, s2 = 0;
+                    for (int i = 0; i < SR; i++) { double s0 = ol[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                    g[k] = s1 * s1 + s2 * s2 - c * s1 * s2;
+                }
+        }
+        double db = 10 * log10(g[1] / (g[0] + 1e-30) + 1e-30);
+        int ok = m == SPACE_SHIMMER ? db > -10.0 : db < -20.0;
+        printf("  %-12s 880 Hz at %+5.1f dB of 440 Hz  %s\n", space_model_name(m), db, ok ? "ok" : "FAIL");
+        fails += !ok;
+        space_destroy(s);
+    }
+    printf(fails ? "%d FAILED\n" : "all ok\n", fails);
+    return fails != 0;
+}

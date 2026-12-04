@@ -70,6 +70,10 @@ Connect the FM-1 (running this firmware) to the Mac with a USB cable. The **FM-1
 - The FM-1's own KEY, SCALE and OCT turns (its keys, SEL, OCT−/OCT+, a MIDI note) come back to the app. POWER stays each one's own.
 - The link is SysEx over USB MIDI: `F0 7D 44 53 cmd … F7` (`fm1/app.c`, section "link"; `macos/FM1Link.swift`). The simulator script `fm1/tests/link.txt` tests it.
 
+## Input and its reverb pedal
+
+A flute, a voice or any instrument into Ison, over the drone, through a reverb pedal of its own (`core/space.c`, `core/include/ison_space.h`): ten models (room, hall, church, plate, shimmer, shimmer 5th, ethereal, bloom, swell, reverse), TIME, PRE-DELAY, COLOR, MOD, MIX, one knob of the model's own, HOLD and a bypass. An eight-line feedback delay network with diffusers, a pitch shifter in the loop for the shimmers, an envelope for the swell and a reversed buffer for reverse. The INPUT tab in the Mac app and the plugins (a side-chain input there), the Input · Reverb page in the browser; not on the FM-1, which has no audio input. `tools/pedal_test.c` checks each model's tail length, that nothing runs away, the swell, and the shimmer's octave.
+
 ## Plugins
 
 ```bash
@@ -162,6 +166,7 @@ clang -O2 -Icore/include tools/render_test.c core/dronedsp.c core/drone_presets.
 clang -O2 -Icore/include tools/transition_test.c core/dronedsp.c core/drone_presets.c -o /tmp/transition_test && /tmp/transition_test
 clang -O2 -Icore/include tools/space_test.c core/dronedsp.c core/drone_presets.c -o /tmp/space_test && /tmp/space_test
 clang -O2 -Icore/include tools/spectrum_test.c core/dronedsp.c core/drone_presets.c -o /tmp/spectrum_test && /tmp/spectrum_test
+clang -O2 -Icore/include tools/pedal_test.c core/space.c -o /tmp/pedal_test && /tmp/pedal_test
 clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include -Ifm1 -Icore/include \
   tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o /tmp/fm1_smoke && /tmp/fm1_smoke
 ```

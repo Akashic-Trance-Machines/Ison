@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: MPL-2.0
+// Ison's input pedal (ison_space.h): the input through a low cut and a pre-delay, two diffusers a side, then an
+// eight-line feedback delay network (a Hadamard mix, a damping low-pass in every loop, each line's length moving
+// slowly), and a tilt for COLOR at the end. The models change the room's size, its decay range, its diffusion and
+// movement, and add their own stage: an octave (and fifth) shifter in the loop (SHIMMER), long allpasses before it
+// (BLOOM), a swell on each new note (SWELL), the tail played backwards (REVERSE).
+#include "ison_space.h"
+
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NL 8
+#define NAP 4
+#define TWO_PI 6.28318530718f
+
+typedef struct {
+    float *b;
+    uint32_t mask, w;
+} Ring;
+
+static float ring_read(const Ring *r, float delay) // delay in samples (>= 1), linear between two
+{
+    float pos = (float)r->w - delay;
+    while (pos < 0.0f) pos += (float)(r->mask + 1u);
+    uint32_t i = (uint32_t)pos;
+    float f = pos - (float)i;
+    float a = r->b[i & r->mask], b = r->b[(i + 1u) & r->mask];
+    return a + (b - a) * f;
+}
+static float ring_tap(const Ring *r, uint32_t delay) { return r->b[(r->w - delay) & r->mask]; }
+static void ring_push(Ring *r, float x)
+{
+    r->b[r->w & r->mask] = x;
+    r->w++;
+}
+
+struct IsonSpace {
+    float maxSr, sr;
+    float p[SP_COUNT];
+    int model;          // the model playing now (p[SP_MODEL] once the fade to it is done)
+    float fade;         // the reverb's level while models change: 1 playing, down to 0, cleared, back up
+    int fadeDir;
+    float gIn, gDry, gWet;
+    float hpL, hpR, hpIn[2];
+    Ring pre[2];
+    Ring ap[2][NAP];
+    Ring bloom[2][NAP];
+    Ring line[NL];
+    float lp[NL], modPh[NL];
+    Ring sh;
+    float shD[2][2];    // two pitch shifters (an octave, a fifth), two heads each: their delays
+    Ring rv[2];
+    float rvPh;
+    float envFast, envSlow, swell;
+    int below;
+    float tiltL, tiltR;
+    float inPeak, wetPeak;
+    float hold;         // 0..1: HOLD faded in
+};
+
+static const char *const MODEL_N[SPACE_NUM_MODELS] = {"ROOM", "HALL", "CHURCH", "PLATE", "SHIMMER", "SHIMMER 5TH",
+                                                      "ETHEREAL", "BLOOM", "SWELL", "REVERSE"};
+static const char *const PARAM_N[SPACE_NUM_MODELS] = {"SIZE", "SIZE", "SIZE", "LOW CUT", "SHIMMER", "SHIMMER",
+                                                      "MOD RATE", "BLOOM", "SENSITIVITY", "LENGTH"};
+// each model: its room's size, its tail's range (seconds, TIME 0 .. 1), diffusion, movement, an extra pre-delay (ms)
+static const float SIZE_[SPACE_NUM_MODELS] = {0.35f, 0.85f, 1.45f, 0.6f, 1.0f, 1.0f, 1.1f, 1.0f, 0.9f, 0.8f};
+static const float T_LO[SPACE_NUM_MODELS] = {0.3f, 1.0f, 3.0f, 0.8f, 3.0f, 3.0f, 5.0f, 4.0f, 1.0f, 0.5f};
+static const float T_HI[SPACE_NUM_MODELS] = {2.5f, 8.0f, 16.0f, 8.0f, 20.0f, 20.0f, 18.0f, 14.0f, 6.0f, 4.0f};
+static const float DIFF[SPACE_NUM_MODELS] = {0.62f, 0.7f, 0.72f, 0.78f, 0.7f, 0.7f, 0.75f, 0.7f, 0.7f, 0.65f};
+static const float MOVE[SPACE_NUM_MODELS] = {0.4f, 0.7f, 0.8f, 0.6f, 1.0f, 1.0f, 2.2f, 1.2f, 0.8f, 0.7f};
+static const float PRE_MS[SPACE_NUM_MODELS] = {0.0f, 8.0f, 35.0f, 0.0f, 10.0f, 10.0f, 15.0f, 0.0f, 0.0f, 0.0f};
+
+static const float LINE_MS[NL] = {31.3f, 37.9f, 41.3f, 47.1f, 53.9f, 61.7f, 67.3f, 79.1f};
+static const float AP_MS[2][NAP] = {{4.77f, 3.59f, 12.73f, 9.31f}, {4.31f, 3.83f, 11.97f, 9.83f}};
+static const float BLOOM_MS[2][NAP] = {{89.3f, 131.7f, 173.1f, 211.9f}, {97.1f, 127.3f, 181.9f, 205.3f}};
+#define MAX_SCALE 2.1f   // the largest room: CHURCH at SIZE 1 (1.45 x 1.4), and room to move
+
+const char *space_model_name(int m) { return m >= 0 && m < SPACE_NUM_MODELS ? MODEL_N[m] : "?"; }
+const char *space_param_name(int m) { return m >= 0 && m < SPACE_NUM_MODELS ? PARAM_N[m] : "?"; }
+
+void space_range(int id, float *lo, float *hi)
+{
+    *lo = 0.0f;
+    *hi = id == SP_MODEL ? (float)(SPACE_NUM_MODELS - 1) : 1.0f;
+}
+int space_stepped(int id) { return id == SP_ON || id == SP_MODEL || id == SP_HOLD; }
+
+void space_defaults(float *v)
+{
+    for (int i = 0; i < SP_COUNT; i++) v[i] = 0.5f;
+    v[SP_ON] = 1.0f;
+    v[SP_MODEL] = (float)SPACE_HALL;
+    v[SP_PREDELAY] = 0.08f;
+    v[SP_MOD] = 0.35f;
+    v[SP_MIX] = 0.4f;
+    v[SP_HOLD] = 0.0f;
+}
+
+float space_time_seconds(int m, float t)
+{
+    if (m < 0 || m >= SPACE_NUM_MODELS) m = SPACE_HALL;
+    return T_LO[m] * powf(T_HI[m] / T_LO[m], t);
+}
+float space_predelay_ms(int m, float p)
+{
+    if (m == SPACE_SWELL) return 50.0f * powf(60.0f, p); // the swell's rise: 50 ms .. 3 s
+    return 500.0f * p * p;
+}
+
+static uint32_t pow2_above(float n)
+{
+    uint32_t s = 1;
+    while ((float)s < n + 4.0f) s <<= 1;
+    return s;
+}
+
+static int ring_alloc(Ring *r, float samples)
+{
+    uint32_t n = pow2_above(samples);
+    r->b = (float *)calloc(n, sizeof(float));
+    r->mask = n - 1u;
+    r->w = 0;
+    return r->b != 0;
+}
+
+void space_clear(IsonSpace *s)
+{
+    Ring *all[] = {&s->pre[0], &s->pre[1], &s->sh, &s->rv[0], &s->rv[1]};
+    for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) memset(all[i]->b, 0, (all[i]->mask + 1u) * sizeof(float));
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < NAP; k++) {
+            memset(s->ap[c][k].b, 0, (s->ap[c][k].mask + 1u) * sizeof(float));
+            memset(s->bloom[c][k].b, 0, (s->bloom[c][k].mask + 1u) * sizeof(float));
+        }
+    for (int i = 0; i < NL; i++) {
+        memset(s->line[i].b, 0, (s->line[i].mask + 1u) * sizeof(float));
+        s->lp[i] = 0.0f;
+    }
+    s->hpL = s->hpR = s->hpIn[0] = s->hpIn[1] = 0.0f;
+    s->tiltL = s->tiltR = 0.0f;
+}
+
+void space_set_rate(IsonSpace *s, float rate)
+{
+    s->sr = rate > s->maxSr ? s->maxSr : rate;
+    space_clear(s);
+}
+
+IsonSpace *space_create(float maxRate, float rate)
+{
+    IsonSpace *s = (IsonSpace *)calloc(1, sizeof(IsonSpace));
+    if (!s) return 0;
+    if (rate > maxRate) maxRate = rate;
+    s->maxSr = maxRate;
+    s->sr = rate;
+    float ms = maxRate / 1000.0f;
+    int ok = 1;
+    for (int c = 0; c < 2; c++) {
+        ok &= ring_alloc(&s->pre[c], 560.0f * ms);
+        ok &= ring_alloc(&s->rv[c], 4100.0f * ms);
+        for (int k = 0; k < NAP; k++) {
+            ok &= ring_alloc(&s->ap[c][k], AP_MS[c][k] * sqrtf(MAX_SCALE) * ms);
+            ok &= ring_alloc(&s->bloom[c][k], BLOOM_MS[c][k] * 1.5f * ms);
+        }
+    }
+    for (int i = 0; i < NL; i++) {
+        ok &= ring_alloc(&s->line[i], (LINE_MS[i] * MAX_SCALE + 8.0f) * ms);
+        s->modPh[i] = (float)i / NL;
+    }
+    ok &= ring_alloc(&s->sh, 260.0f * ms);
+    if (!ok) {
+        space_destroy(s);
+        return 0;
+    }
+    space_defaults(s->p);
+    s->model = (int)s->p[SP_MODEL];
+    s->fade = 1.0f;
+    for (int k = 0; k < 2; k++) {
+        s->shD[k][0] = 0.0f;
+        s->shD[k][1] = 0.5f;
+    }
+    return s;
+}
+
+void space_destroy(IsonSpace *s)
+{
+    if (!s) return;
+    for (int c = 0; c < 2; c++) {
+        free(s->pre[c].b);
+        free(s->rv[c].b);
+        for (int k = 0; k < NAP; k++) {
+            free(s->ap[c][k].b);
+            free(s->bloom[c][k].b);
+        }
+    }
+    for (int i = 0; i < NL; i++) free(s->line[i].b);
+    free(s->sh.b);
+    free(s);
+}
+
+void space_set(IsonSpace *s, int id, float v)
+{
+    if (id < 0 || id >= SP_COUNT) return;
+    float lo, hi;
+    space_range(id, &lo, &hi);
+    v = v < lo ? lo : v > hi ? hi : v;
+    if (space_stepped(id)) v = floorf(v + 0.5f);
+    s->p[id] = v;
+}
+float space_get(const IsonSpace *s, int id) { return id >= 0 && id < SP_COUNT ? s->p[id] : 0.0f; }
+float space_input_peak(IsonSpace *s)
+{
+    float p = s->inPeak;
+    s->inPeak = 0.0f;
+    return p;
+}
+float space_wet_peak(IsonSpace *s)
+{
+    float p = s->wetPeak;
+    s->wetPeak = 0.0f;
+    return p;
+}
+
+static float allpass(Ring *r, float x, uint32_t d, float g)
+{
+    float y = ring_tap(r, d);
+    float v = x + g * y;
+    ring_push(r, v);
+    return y - g * v;
+}
+
+static float knee(float x) // full scale kept, softly
+{
+    float a = fabsf(x);
+    if (a <= 0.9f) return x;
+    float y = 0.9f + 0.1f * tanhf((a - 0.9f) * 10.0f);
+    return x < 0.0f ? -y : y;
+}
+
+void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL, float *outR, int n)
+{
+    if (!inR) inR = inL;
+    const float sr = s->sr, ms = sr / 1000.0f;
+    // the model: a change fades the reverb out, empties it, and fades the new one in (no click, no old tail in a new room)
+    int want = (int)s->p[SP_MODEL];
+    if (want != s->model && s->fadeDir == 0) s->fadeDir = -1;
+    const int m = s->model;
+    const float param = s->p[SP_PARAM];
+    float scale = SIZE_[m];
+    if (m <= SPACE_CHURCH) scale *= 0.6f + 0.8f * param; // ROOM, HALL, CHURCH: SIZE
+    const float rt = space_time_seconds(m, s->p[SP_TIME]);
+    const float diff = DIFF[m];
+    // the lines, their feedback (RT60) and their damping (COLOR: 1.5 .. 24 kHz)
+    float len[NL], g[NL];
+    for (int i = 0; i < NL; i++) {
+        len[i] = LINE_MS[i] * scale * ms;
+        g[i] = powf(10.0f, -3.0f * (len[i] / sr) / rt);
+    }
+    const float color = s->p[SP_COLOR];
+    const float dampHz = 1500.0f * powf(2.0f, color * 4.0f);
+    float damp = 1.0f - expf(-TWO_PI * dampHz / sr);
+    // movement: depth up to 2.5 ms (ETHEREAL twice that); rate 0.2 .. 1.2 Hz (ETHEREAL: its MOD RATE, 0.1 .. 7 Hz)
+    const float depth = s->p[SP_MOD] * 2.5f * ms * (m == SPACE_ETHEREAL ? 2.0f : 1.0f) * MOVE[m] / 1.0f;
+    const float rate = m == SPACE_ETHEREAL ? 0.1f * powf(70.0f, param) : 0.2f + 1.0f * s->p[SP_MOD];
+    // low cut: 80 Hz (PLATE: its LOW CUT, 20 .. 1000 Hz)
+    const float hpHz = m == SPACE_PLATE ? 20.0f * powf(50.0f, param) : 80.0f;
+    const float hpA = expf(-TWO_PI * hpHz / sr);
+    const uint32_t preD = (uint32_t)((PRE_MS[m] + (m == SPACE_SWELL ? 0.0f : space_predelay_ms(m, s->p[SP_PREDELAY]))) * ms) + 1u;
+    uint32_t apD[2][NAP], blD[2][NAP];
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < NAP; k++) {
+            apD[c][k] = (uint32_t)(AP_MS[c][k] * sqrtf(scale) * ms) + 1u;
+            blD[c][k] = (uint32_t)(BLOOM_MS[c][k] * (0.5f + param) * ms) + 1u;
+        }
+    const float bloomG = 0.45f + 0.35f * param;
+    // shimmer: how much of the tail comes back an octave (and a fifth) up
+    const float shAmt = (m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? param * 0.42f : 0.0f;
+    const float shW = 120.0f * ms;
+    // tilt (COLOR) on the reverb: -10 .. +10 dB around 900 Hz
+    const float tilt = (color - 0.5f) * 2.0f;
+    const float gHi = powf(10.0f, tilt * 0.5f), gLo = powf(10.0f, -tilt * 0.5f);
+    const float tiltA = 1.0f - expf(-TWO_PI * 900.0f / sr);
+    // swell: SENSITIVITY sets how far above the room's level a note must rise; PRE-DELAY how slowly it swells
+    const float swellStep = 1.0f / (space_predelay_ms(m, s->p[SP_PREDELAY]) * ms);
+    const float sens = 1.5f + 6.0f * (1.0f - param);
+    const float envA = 1.0f - expf(-1.0f / (0.004f * sr)), envR = 1.0f - expf(-1.0f / (0.12f * sr));
+    const float slowA = 1.0f - expf(-1.0f / (0.6f * sr));
+    // reverse: windows of LENGTH (0.25 .. 2 s)
+    const float rvW = (0.25f + 1.75f * param) * sr;
+    // gains, smoothed: GAIN (0.5 = 0 dB, 1 = +12 dB), MIX (0.5: both whole), the pedal on or off, HOLD
+    const float on = s->p[SP_ON] > 0.5f ? 1.0f : 0.0f;
+    const float gainT = 4.0f * s->p[SP_GAIN] * s->p[SP_GAIN];
+    const float mix = s->p[SP_MIX];
+    const float dryT = on ? fminf(1.0f, 2.0f * (1.0f - mix)) : 1.0f;
+    const float wetT = fminf(1.0f, 2.0f * mix) * 0.55f;
+    const float holdT = s->p[SP_HOLD] > 0.5f ? 1.0f : 0.0f;
+    const float sm = 1.0f - expf(-1.0f / (0.02f * sr));
+    const float modStep = rate / sr;
+    float inPeak = s->inPeak, wetPeak = s->wetPeak;
+
+    for (int t = 0; t < n; t++) {
+        s->gIn += (gainT - s->gIn) * sm;
+        s->gDry += (dryT - s->gDry) * sm;
+        s->gWet += (wetT - s->gWet) * sm; // (off, the tail rings out: no input reaches it)
+        s->hold += (holdT - s->hold) * sm;
+        float xl = inL ? inL[t] * s->gIn : 0.0f, xr = inR ? inR[t] * s->gIn : 0.0f;
+        // SWELL: a new note (the level well above the room's) starts its swell from silence
+        if (m == SPACE_SWELL) {
+            float a = 0.5f * (fabsf(xl) + fabsf(xr));
+            s->envFast += (a - s->envFast) * (a > s->envFast ? envA : envR);
+            s->envSlow += (s->envFast - s->envSlow) * slowA;
+            if (s->envFast > s->envSlow * sens + 1e-4f) {
+                if (s->below) s->swell = 0.0f;
+                s->below = 0;
+            } else if (s->envFast < s->envSlow * 1.1f + 1e-5f) {
+                s->below = 1;
+            }
+            if (s->swell < 1.0f) s->swell = fminf(1.0f, s->swell + swellStep);
+            float sg = s->swell * s->swell;
+            xl *= sg;
+            xr *= sg;
+        }
+        float a = fmaxf(fabsf(xl), fabsf(xr));
+        if (a > inPeak) inPeak = a;
+        // into the reverb: nothing while HOLD holds the tail, nor while the pedal is off (its tail rings out)
+        float feed = on * (1.0f - s->hold);
+        // low cut (one-pole high-pass), pre-delay
+        s->hpL = hpA * (s->hpL + xl - s->hpIn[0]);
+        s->hpIn[0] = xl;
+        s->hpR = hpA * (s->hpR + xr - s->hpIn[1]);
+        s->hpIn[1] = xr;
+        ring_push(&s->pre[0], s->hpL * feed);
+        ring_push(&s->pre[1], s->hpR * feed);
+        float v[2] = {ring_tap(&s->pre[0], preD), ring_tap(&s->pre[1], preD)};
+        for (int c = 0; c < 2; c++) {
+            for (int k = 0; k < NAP; k++) v[c] = allpass(&s->ap[c][k], v[c], apD[c][k], diff);
+            if (m == SPACE_BLOOM)
+                for (int k = 0; k < NAP; k++) v[c] = allpass(&s->bloom[c][k], v[c], blD[c][k], bloomG);
+        }
+        // the network: each line read where it moves to, damped, mixed (Hadamard), fed back
+        float o[NL], f[NL];
+        const float holdG = s->hold;
+        for (int i = 0; i < NL; i++) {
+            s->modPh[i] += modStep * (0.7f + 0.09f * (float)i);
+            if (s->modPh[i] >= 1.0f) s->modPh[i] -= 1.0f;
+            float d = len[i] + depth * (1.0f + sinf(TWO_PI * s->modPh[i])) + 2.0f;
+            o[i] = ring_read(&s->line[i], d);
+            float dmp = damp + (1.0f - damp) * holdG;
+            s->lp[i] += (o[i] - s->lp[i]) * dmp;
+            float gi = g[i] + (0.99995f - g[i]) * holdG;
+            f[i] = s->lp[i] * gi;
+        }
+        for (int h = 1; h < NL; h <<= 1)
+            for (int i = 0; i < NL; i += h << 1)
+                for (int j = i; j < i + h; j++) {
+                    float x = f[j], y = f[j + h];
+                    f[j] = x + y;
+                    f[j + h] = x - y;
+                }
+        // SHIMMER: the tail, an octave (and a fifth) up, back into the room
+        float shIn = 0.0f;
+        if (shAmt > 0.0f) {
+            float mono = 0.0f;
+            for (int i = 0; i < NL; i++) mono += o[i];
+            ring_push(&s->sh, mono * 0.125f);
+            int nsh = m == SPACE_SHIMMER5 ? 2 : 1;
+            for (int k = 0; k < nsh; k++) {
+                float ratio = k == 0 ? 2.0f : 1.4983f;
+                for (int h = 0; h < 2; h++) {
+                    float *d = &s->shD[k][h];
+                    *d -= (ratio - 1.0f) / shW;
+                    if (*d < 0.0f) *d += 1.0f;
+                    shIn += ring_read(&s->sh, 2.0f + *d * shW) * sinf(3.14159265f * *d) / (float)nsh;
+                }
+            }
+            // linear, and the loop's own feedback turned down by as much: the octaves take their share of the tail,
+            // they never add to it (a soft clip only as a guard)
+            shIn = shIn * shAmt * 2.0f * (1.0f - holdG); // (HOLD keeps the tail as it is: no more octaves)
+            shIn = shIn / (1.0f + fabsf(shIn));
+        }
+        const float norm = 0.35355339f * (1.0f - shAmt * 1.1f * (1.0f - holdG)); // 1 / sqrt(8), less the shimmer's share
+        for (int i = 0; i < NL; i++) {
+            float inj = (i < NL / 2 ? v[0] : v[1]) * ((i & 1) ? -0.5f : 0.5f) + shIn * 0.5f;
+            ring_push(&s->line[i], f[i] * norm + inj);
+        }
+        float wl = o[0] - o[2] + o[4] - o[6] + 0.5f * (o[1] + o[7]);
+        float wr = o[1] - o[3] + o[5] - o[7] + 0.5f * (o[2] + o[6]);
+        // REVERSE: the tail recorded and played back backwards, in overlapping windows
+        if (m == SPACE_REVERSE) {
+            ring_push(&s->rv[0], wl);
+            ring_push(&s->rv[1], wr);
+            s->rvPh += 1.0f / rvW;
+            if (s->rvPh >= 1.0f) s->rvPh -= 1.0f;
+            float rl = 0.0f, rr = 0.0f;
+            for (int h = 0; h < 2; h++) {
+                float ph = s->rvPh + 0.5f * (float)h;
+                if (ph >= 1.0f) ph -= 1.0f;
+                float d = 2.0f + 2.0f * ph * rvW, w = sinf(3.14159265f * ph);
+                rl += ring_read(&s->rv[0], d) * w;
+                rr += ring_read(&s->rv[1], d) * w;
+            }
+            wl = rl * 0.8f;
+            wr = rr * 0.8f;
+        }
+        // COLOR: a tilt around 900 Hz
+        s->tiltL += (wl - s->tiltL) * tiltA;
+        s->tiltR += (wr - s->tiltR) * tiltA;
+        wl = s->tiltL * gLo + (wl - s->tiltL) * gHi;
+        wr = s->tiltR * gLo + (wr - s->tiltR) * gHi;
+        // the model's fade (a change of model)
+        if (s->fadeDir) {
+            s->fade += (float)s->fadeDir * (1.0f / (0.03f * sr));
+            if (s->fade <= 0.0f) {
+                s->fade = 0.0f;
+                s->model = (int)s->p[SP_MODEL];
+                space_clear(s);
+                s->fadeDir = 1;
+                // (the rest of this block in the old model's settings, silent: the next block has the new one's)
+            } else if (s->fade >= 1.0f) {
+                s->fade = 1.0f;
+                s->fadeDir = 0;
+            }
+        }
+        float wg = s->gWet * s->fade;
+        wl *= wg;
+        wr *= wg;
+        float aw = fmaxf(fabsf(wl), fabsf(wr));
+        if (aw > wetPeak) wetPeak = aw;
+        outL[t] = knee(outL[t] + xl * s->gDry + wl);
+        outR[t] = knee(outR[t] + xr * s->gDry + wr);
+    }
+    s->inPeak = inPeak;
+    s->wetPeak = wetPeak;
+}
+
+// ---- the input between two audio threads ----------------------------------------------------------------------------
+struct SpaceRing {
+    float *b;          // interleaved stereo
+    uint32_t mask;     // frames - 1
+    _Atomic uint32_t w, r;
+};
+
+SpaceRing *space_ring_create(int frames)
+{
+    SpaceRing *r = (SpaceRing *)calloc(1, sizeof(SpaceRing));
+    if (!r) return 0;
+    uint32_t n = pow2_above((float)frames);
+    r->b = (float *)calloc(2u * n, sizeof(float));
+    if (!r->b) {
+        free(r);
+        return 0;
+    }
+    r->mask = n - 1u;
+    atomic_init(&r->w, 0u);
+    atomic_init(&r->r, 0u);
+    return r;
+}
+
+void space_ring_destroy(SpaceRing *r)
+{
+    if (!r) return;
+    free(r->b);
+    free(r);
+}
+
+void space_ring_write(SpaceRing *r, const float *l, const float *rt, int n)
+{
+    uint32_t w = atomic_load_explicit(&r->w, memory_order_relaxed);
+    for (int i = 0; i < n; i++, w++) {
+        r->b[2u * (w & r->mask)] = l[i];
+        r->b[2u * (w & r->mask) + 1u] = rt ? rt[i] : l[i];
+    }
+    atomic_store_explicit(&r->w, w, memory_order_release);
+}
+
+int space_ring_read(SpaceRing *r, float *l, float *rt, int n, int lag)
+{
+    uint32_t w = atomic_load_explicit(&r->w, memory_order_acquire);
+    uint32_t rd = atomic_load_explicit(&r->r, memory_order_relaxed);
+    uint32_t have = w - rd;
+    if (have > r->mask) { // (the writer went round: start from what is newest)
+        rd = w - (uint32_t)n;
+        have = (uint32_t)n;
+    }
+    if (lag > 0 && have > (uint32_t)(lag + n)) { // too far behind: skip to keep the delay short
+        rd = w - (uint32_t)(lag / 2 + n);
+        have = (uint32_t)(lag / 2 + n);
+    }
+    int got = have < (uint32_t)n ? (int)have : n;
+    for (int i = 0; i < n; i++) {
+        if (i < got) {
+            uint32_t k = 2u * ((rd + (uint32_t)i) & r->mask);
+            l[i] = r->b[k];
+            rt[i] = r->b[k + 1u];
+        } else {
+            l[i] = rt[i] = 0.0f;
+        }
+    }
+    atomic_store_explicit(&r->r, rd + (uint32_t)got, memory_order_release);
+    return got;
+}

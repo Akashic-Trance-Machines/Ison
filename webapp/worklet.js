@@ -16,6 +16,11 @@ class IsonProcessor extends AudioWorkletProcessor {
     this.oscs = x.drone_osc_per_voice();
     this.scratch = x.malloc(4096);
     this.wave = x.malloc(64 * 4);
+    // the input pedal (core/space.c): the microphone through its reverb, added to the drone
+    this.space = x.space_create(sampleRate, sampleRate);
+    this.IL = x.malloc(128 * 4);
+    this.IR = x.malloc(128 * 4);
+    (o.pedal || []).forEach((v, i) => x.space_set(this.space, i, v));
     this.apply(o.state, false);
     x.drone_prepare(this.e);
     this.every = Math.round(sampleRate / 30 / 128);   // blocks between two frames for the page
@@ -50,6 +55,7 @@ class IsonProcessor extends AudioWorkletProcessor {
     else if (m.t === "mod") x.drone_set_lfo_mod(e, m.lfo, m.id, m.a);
     else if (m.t === "load") this.apply(m.state, m.morph);
     else if (m.t === "layers") x.drone_set_max_layers(e, m.n);
+    else if (m.t === "pedal") x.space_set(this.space, m.id, m.v);
   }
 
   frame() {
@@ -62,6 +68,8 @@ class IsonProcessor extends AudioWorkletProcessor {
     out.lfo = [0, 1, 2].map((l) => x.drone_get_lfo_n(e, l));
     out.phase = [0, 1, 2].map((l) => x.drone_get_lfo_phase_n(e, l));
     out.peak = x.drone_get_peak(e);
+    out.inPeak = x.space_input_peak(this.space);
+    out.wetPeak = x.space_wet_peak(this.space);
     out.step = x.drone_get_seq_step(e);
     out.progress = x.drone_get_seq_progress(e);
     for (const v of [0, 1]) {
@@ -88,14 +96,25 @@ class IsonProcessor extends AudioWorkletProcessor {
     this.port.postMessage(out);
   }
 
-  process(_, outputs) {
+  process(inputs, outputs) {
     const out = outputs[0], x = this.x;
+    const inp = inputs[0] || [];
     const frames = out[0].length;
     // a wavetable after a WAVE change, a frame at a time between blocks (the browser gives no other thread)
     if (this.n % 4 === 0) x.drone_idle(this.e, 1);
     for (let at = 0; at < frames; at += 128) {
       const k = Math.min(128, frames - at);
       x.drone_render(this.e, this.L, this.R, k);
+      // the microphone (silence when there is none: the pedal's tail rings out)
+      const il = this.f32(this.IL, k), ir = this.f32(this.IR, k);
+      if (inp.length) {
+        il.set(inp[0].subarray(at, at + k));
+        ir.set((inp[1] || inp[0]).subarray(at, at + k));
+      } else {
+        il.fill(0);
+        ir.fill(0);
+      }
+      x.space_process(this.space, this.IL, this.IR, this.L, this.R, k);
       out[0].set(this.f32(this.L, k), at);
       (out[1] || out[0]).set(this.f32(this.R, k), at);
     }

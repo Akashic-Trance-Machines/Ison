@@ -12,11 +12,12 @@
 #include <string.h>
 
 #include "dronedsp.h"
+#include "ison_space.h"
 
 #define EXPORT __attribute__((visibility("default")))
 
 // the Swift side (macos/PluginBridge.swift), main thread
-extern void *ison_model_new(void *engine, void *plugin, void (*set_muted)(void *, int32_t));
+extern void *ison_model_new(void *engine, void *space, void *plugin, void (*set_muted)(void *, int32_t));
 extern void ison_model_free(void *model);
 extern void *ison_gui_new(void *model);
 extern void ison_gui_size(void *view, uint32_t *w, uint32_t *h);
@@ -33,6 +34,8 @@ typedef struct {
     const clap_host_t *host;
     const clap_host_params_t *host_params;
     DroneEngine *eng;
+    IsonSpace *space;          // the input pedal: the side chain input through its reverb, added to the drone
+    float *zeros;              // (no input connected: silence into the pedal, so its tail rings out)
     void *model;
     void *view;
     float told[DP_COUNT];     // each parameter's value as the host last heard it (from us or from it)
@@ -68,8 +71,10 @@ static bool ison_init(const clap_plugin_t *p)
     Ison *s = self_of(p);
     s->host_params = (const clap_host_params_t *)s->host->get_extension(s->host, CLAP_EXT_PARAMS);
     s->eng = drone_create(48000.0f);
-    if (!s->eng) return false;
-    s->model = ison_model_new(s->eng, s, set_muted); // (it loads the first sound: Monks in a Cave)
+    s->space = space_create(192000.0f, 48000.0f);
+    s->zeros = calloc(8192, sizeof(float));
+    if (!s->eng || !s->space || !s->zeros) return false;
+    s->model = ison_model_new(s->eng, s->space, s, set_muted); // (it loads the first sound: Monks in a Cave)
     for (int i = 0; i < DP_COUNT; i++) s->told[i] = drone_get_param(s->eng, i);
     s->gain = 1.0f;
     return true;
@@ -81,6 +86,8 @@ static void ison_destroy(const clap_plugin_t *p)
     if (s->view) ison_gui_free(s->view);
     if (s->model) ison_model_free(s->model);
     if (s->eng) drone_destroy(s->eng);
+    if (s->space) space_destroy(s->space);
+    free(s->zeros);
     free(s);
 }
 
@@ -91,6 +98,7 @@ static bool ison_activate(const clap_plugin_t *p, double sr, uint32_t min_frames
     Ison *s = self_of(p);
     s->sr = sr;
     drone_set_sample_rate(s->eng, (float)sr); // (not rendering now)
+    space_set_rate(s->space, (float)sr);
     drone_prepare(s->eng);
     return true;
 }
@@ -178,17 +186,36 @@ static clap_process_status ison_process(const clap_plugin_t *p, const clap_proce
         }
         s->gain = g;
     }
+    // the side chain (a flute, a voice) through the input pedal, added; the FM-1 playing the drone mutes only the drone
+    const float *inL = s->zeros, *inR = s->zeros;
+    if (pr->audio_inputs_count > 0 && pr->audio_inputs[0].channel_count > 0 && pr->audio_inputs[0].data32) {
+        inL = pr->audio_inputs[0].data32[0];
+        inR = pr->audio_inputs[0].channel_count > 1 ? pr->audio_inputs[0].data32[1] : inL;
+    }
+    for (uint32_t at = 0; at < n; at += 8192) {
+        int k = (int)(n - at < 8192 ? n - at : 8192);
+        space_process(s->space, inL == s->zeros ? s->zeros : inL + at, inR == s->zeros ? s->zeros : inR + at, l + at, r + at, k);
+    }
     tell_host(s, pr->out_events);
     return CLAP_PROCESS_CONTINUE;
 }
 
 // ---- audio and note ports ------------------------------------------------------------------------------------------
 
-static uint32_t ap_count(const clap_plugin_t *p, bool is_input) { (void)p; return is_input ? 0 : 1; }
+static uint32_t ap_count(const clap_plugin_t *p, bool is_input) { (void)p; return 1; }
 static bool ap_get(const clap_plugin_t *p, uint32_t i, bool is_input, clap_audio_port_info_t *info)
 {
     (void)p;
-    if (is_input || i != 0) return false;
+    if (i != 0) return false;
+    if (is_input) { // a side chain: what you play into the input pedal
+        info->id = 1;
+        snprintf(info->name, sizeof info->name, "Input (flute, voice)");
+        info->flags = 0;
+        info->channel_count = 2;
+        info->port_type = CLAP_PORT_STEREO;
+        info->in_place_pair = CLAP_INVALID_ID;
+        return true;
+    }
     info->id = 0;
     snprintf(info->name, sizeof info->name, "Out");
     info->flags = CLAP_AUDIO_PORT_IS_MAIN;

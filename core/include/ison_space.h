@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MPL-2.0
+// Ison's input pedal: a reverb for what you play over the drone (a flute, a voice), in the Mac app, the plugins and
+// the browser. A model, five knobs every model has (TIME, PRE-DELAY, COLOR, MOD, MIX), one of the model's own (PARAM),
+// HOLD (the tail held, the input let go) and a bypass. Separate from the drone's engine: its own settings, kept apart
+// from the drone's presets, as a pedal on the floor would be. The FM-1 has no audio input, so it has no pedal.
+#ifndef ISON_SPACE_H
+#define ISON_SPACE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    SP_ON = 0,      // 0/1 the pedal on (off: the input goes through as it is)
+    SP_GAIN,        // 0..1 the input's level: 0.5 is as it comes (0 dB), 1 is +12 dB, 0 silent
+    SP_MODEL,       // 0..SPACE_NUM_MODELS-1
+    SP_TIME,        // 0..1 the tail's length, over the model's own range
+    SP_PREDELAY,    // 0..1 0..500 ms before the reverb (SWELL: how slowly a note swells in, 50 ms .. 3 s)
+    SP_COLOR,       // 0..1 dark .. bright, 0.5 flat
+    SP_MOD,         // 0..1 how much the tail moves
+    SP_MIX,         // 0..1 0 only the input, 0.5 both whole, 1 only the reverb
+    SP_PARAM,       // 0..1 the model's own knob (space_param_name)
+    SP_HOLD,        // 0/1 the tail held for ever, the input let go of it (it still sounds dry)
+    SP_COUNT
+};
+
+enum { SPACE_ROOM, SPACE_HALL, SPACE_CHURCH, SPACE_PLATE, SPACE_SHIMMER, SPACE_SHIMMER5, SPACE_ETHEREAL, SPACE_BLOOM,
+       SPACE_SWELL, SPACE_REVERSE, SPACE_NUM_MODELS };
+
+typedef struct IsonSpace IsonSpace;
+
+// A pedal for rates up to maxRate (its delay lines are sized for it), running at rate.
+IsonSpace *space_create(float maxRate, float rate);
+void space_destroy(IsonSpace *s);
+// A new rate (<= maxRate), while not processing: the tails start again.
+void space_set_rate(IsonSpace *s, float rate);
+// Empties every tail (a reset).
+void space_clear(IsonSpace *s);
+
+void space_set(IsonSpace *s, int id, float value);
+float space_get(const IsonSpace *s, int id);
+void space_range(int id, float *lo, float *hi);
+int space_stepped(int id);
+// The values a new pedal starts with (SP_COUNT of them): a hall, half wet.
+void space_defaults(float *values);
+const char *space_model_name(int model);   // "HALL"
+const char *space_param_name(int model);   // the PARAM knob's name for a model: "SIZE", "SHIMMER", ...
+// The TIME knob as seconds of tail for the model (for the UI), and PRE-DELAY as milliseconds.
+float space_time_seconds(int model, float time);
+float space_predelay_ms(int model, float predelay);
+
+// The input (mono: inR 0) through the pedal, ADDED to out (the drone's output, say); a soft knee keeps the sum under
+// full scale. n frames, any count.
+void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL, float *outR, int n);
+// The input's peak after GAIN, and the reverb's, since the last call (for meters), 0..1+.
+float space_input_peak(IsonSpace *s);
+float space_wet_peak(IsonSpace *s);
+
+// The input on its way from one audio thread to another (a Mac's input device to its output): one writer, one reader,
+// no locks. Stereo frames; the reader takes what has come and, when more than `lag` frames wait (the devices' clocks
+// drift), skips to the newest so the delay stays short.
+typedef struct SpaceRing SpaceRing;
+SpaceRing *space_ring_create(int frames);
+void space_ring_destroy(SpaceRing *r);
+void space_ring_write(SpaceRing *r, const float *l, const float *rt, int n);   // rt 0: mono
+// Fills n frames (silence for what has not come); returns how many came.
+int space_ring_read(SpaceRing *r, float *l, float *rt, int n, int lag);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

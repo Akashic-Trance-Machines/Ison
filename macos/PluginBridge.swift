@@ -7,9 +7,9 @@ import SwiftUI
 
 /// A plugin instance's model, for the plugin's engine. setMuted(plugin, 1/0): the output silent or not.
 @_cdecl("ison_model_new")
-public func isonModelNew(_ engine: OpaquePointer, _ plugin: UnsafeMutableRawPointer?,
+public func isonModelNew(_ engine: OpaquePointer, _ space: OpaquePointer, _ plugin: UnsafeMutableRawPointer?,
                          _ setMuted: (@convention(c) (UnsafeMutableRawPointer?, Int32) -> Void)?) -> UnsafeMutableRawPointer {
-    let m = SynthModel(engine: engine)
+    let m = SynthModel(engine: engine, space: space)
     m.onMute = { on in setMuted?(plugin, on ? 1 : 0) }
     return Unmanaged.passRetained(m).toOpaque()
 }
@@ -111,12 +111,13 @@ extension SynthModel {
         var values: [Float]
         var mods: [Float]
         var voices: Int?
+        var pedal: [Float]?
     }
 
     /// The sound as it is now: every value as the engine has it (the host's automation too), the LFO routes, the name.
     func stateData() -> Data {
         let v = (0..<PID.count).map { drone_get_param(dsp, Int32($0)) }
-        let s = State(name: presetName, values: v, mods: mods, voices: voices)
+        let s = State(name: presetName, values: v, mods: mods, voices: voices, pedal: pedal)
         return (try? JSONEncoder().encode(s)) ?? Data()
     }
 
@@ -127,6 +128,7 @@ extension SynthModel {
         load(p, name: s.name, morph: false)
         set(PID.power, s.values.count == PID.count ? s.values[PID.power] : power)
         if let n = s.voices, n >= 1, n <= Int(DRONE_MAX_LAYERS) { voices = n }
+        if let p = s.pedal, p.count == SP.count { for i in 0..<SP.count { setPedal(i, p[i]) } }
         return true
     }
 }
