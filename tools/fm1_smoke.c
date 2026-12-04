@@ -1,8 +1,10 @@
 /* Smoke test of the FM-1 app (fm1/app.c) on the Mac without fm1-base's build: a minimal stand-in platform
  * (buttons, encoders, store, clock) and drawing calls that check every pixel lands inside its canvas.
  * Build (from the repository root):
- *   clang -O1 -g -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -Ifm1-base/include \
- *     -Ifm1 -Icore/include tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o fm1_smoke */
+ *   clang -O1 -g -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLOC -DDRONE_SINGLE_CORE \
+ *     -DDRONE_GHOSTS=8 -DDRONE_MAX_LAYERS=6 -Ifm1-base/include -Ifm1 -Icore/include tools/fm1_smoke.c \
+ *     core/dronedsp.c core/drone_presets.c -o fm1_smoke
+ * (the FM-1's flags, fm1.toml's o2_cflags: without them the engine does not fit in the app's DSP memory) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

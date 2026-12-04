@@ -226,8 +226,11 @@ static const float RV_MOD_HZ[4] = {0.11f, 0.17f, 0.23f, 0.31f};
 #define RV_MOD_S 0.0007f
 #define PRE_S 0.02f
 #define CH_MAX_S 0.024f
-#define SH_WIN_S 0.04f     // shimmer: the pitch shifter's window
-#define SH_BUF_S 0.045f
+#define SH_WIN_S 0.04f     // shimmer: the pitch shifter's grain
+#define SH_JIT_S 0.004f    // each grain starts up to this much later, at random (no fixed grain rate to hear)
+#define SH_BUF_S 0.045f    // (grain + jitter + Hermite's points: no more memory than before, the FM-1 has none spare)
+#define SH_CUT_HZ 2500.0f  // the high cut before the shifter: each pass loses the top, so the climb stops after two octaves
+#define SH_LOW_HZ 180.0f   // and the low cut after it
 
 static const int LFO_IDS[NLFO][3] = {
     {DP_LFO_SHAPE, DP_LFO_SPEED, DP_LFO_DEPTH},
@@ -308,10 +311,15 @@ typedef struct {
     int preLen, preIdx;
     float modPh[4], modInc[4], modDepth;
     float damp, outGain;
-    // shimmer: the reverb's output an octave up, fed back into its input
+    // shimmer: inside the loop, a share of each pass round the room an octave up (one shifter for all lines)
     float *sh;
     int shSize, shW;
-    float shPh, shInc, shWin, shPrev, shLp;
+    float shPh, shInc, shWin;
+    float shJit[2];
+    unsigned shRng;
+    float shB[5], shZ[2][2];   // the high cut: two two-pole low-passes (b0 b1 b2 a1 a2)
+    float shHpA, shHp, shHpIn; // the low cut
+    float rt60;
 } Reverb;
 
 enum { BUILD_IDLE = 0, BUILD_ASKED };
@@ -831,6 +839,17 @@ static void reverb_init(Reverb *r, Arena *a, float sr)
     r->sh = (float *)arena_take(a, sizeof(float) * (size_t)r->shSize);
     r->shWin = SH_WIN_S * sr;
     r->shInc = 1.0f / r->shWin;
+    r->shRng = 0x9E3779B9u;
+    {
+        float w = TWO_PI_F * SH_CUT_HZ / sr, c = D_COS(w), al = D_SIN(w) * 0.70710678f, a0 = 1.0f + al;
+        r->shB[0] = (1.0f - c) * 0.5f / a0;
+        r->shB[1] = (1.0f - c) / a0;
+        r->shB[2] = r->shB[0];
+        r->shB[3] = -2.0f * c / a0;
+        r->shB[4] = (1.0f - al) / a0;
+    }
+    r->shHpA = D_EXP(-TWO_PI_F * SH_LOW_HZ / sr);
+    r->rt60 = 2.0f;
 }
 
 DroneEngine *drone_create_in(void *mem, size_t size, float maxSampleRate, float sampleRate)
@@ -1187,6 +1206,19 @@ static inline void svf_set(Svf *f, float hz, float q, float sr)
     f->a1 = 1.0f / (1.0f + g * (g + k));
     f->a2 = g * f->a1;
     f->a3 = g * f->a2;
+}
+
+// Read `d` (>= 2) samples behind, between four samples (Hermite): cleaner than two where the read moves fast.
+static inline float rd_h(const float *b, int size, int w, float d)
+{
+    int di = (int)d;
+    float f = d - (float)di;
+    int i = w - di;
+    if (i < 0) i += size;
+    int n = i + 1 >= size ? i + 1 - size : i + 1, o1 = i - 1 < 0 ? i - 1 + size : i - 1, o2 = o1 - 1 < 0 ? o1 - 1 + size : o1 - 1;
+    float xm1 = b[n], x0 = b[i], x1 = b[o1], x2 = b[o2];
+    float c1 = 0.5f * (x1 - xm1), c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2, c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
 }
 
 // Read a circular buffer of `size` samples `d` samples behind write index `w`.
@@ -1699,6 +1731,7 @@ static void voice_render(DroneEngine *e, Voice *v, int vi, int n, float dt, floa
 static void reverb_tick(Reverb *r, float decayParam, float sr)
 {
     float rt60 = 2.0f * D_POW(20.0f, decayParam); // 2 .. 40 s
+    r->rt60 = rt60;
     float gsum = 0.0f;
     for (int i = 0; i < RV_N; i++) {
         r->g[i] = D_POW(10.0f, -3.0f * (r->len[i] / sr) / rt60);
@@ -1708,10 +1741,28 @@ static void reverb_tick(Reverb *r, float decayParam, float sr)
     r->outGain = 0.42f * D_SQRT(1.0f - g2 > 1e-5f ? 1.0f - g2 : 1e-5f);
 }
 
+// the shimmer's pattern over the lines: one both outputs hear (each output's lines alternate in sign)
+static const float SH_SIGN[RV_N] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f};
+
 static void reverb_process(Reverb *r, const float *inL, const float *inR, float *outL, float *outR, int n,
                            float shimmer)
 {
-    const float shGain = shimmer * 6.5f;
+    // SHIMMER: the share of each pass round the room that goes up an octave. The feedback is split, sqrt(1 - a^2)
+    // of it as it was and a of it shifted, so a pass keeps its energy and the tail its length: it rises, it never
+    // runs away (it was the output shifted and fed back in through a tanh: a ladder of octaves that rang). At full,
+    // the tail climbs about an octave or two over its length; the high cut before the shifter stops it there.
+    const float sr = r->shWin / SH_WIN_S;
+    float passT = 0.0f; // a pass round the room: the lines' mean length, in seconds
+    for (int i = 0; i < RV_N; i++) passT += r->len[i];
+    passT /= (float)RV_N * sr;
+    // (the climb is set as for a tail of at most 8 s: a longer one climbs no slower)
+    float share = shimmer * 8.0f * passT / (r->rt60 < 8.0f ? r->rt60 : 8.0f);
+    const float sa = shimmer > 0.0f ? D_SQRT(share < 0.5f ? share : 0.5f) : 0.0f;
+    const float keep = D_SQRT(1.0f - sa * sa);
+    const float jitMax = SH_JIT_S / SH_WIN_S * r->shWin;
+    const float *B = r->shB;
+    // (with shimmer, the damping opens up: what climbs would else die in it, and the tail with it)
+    const float damp = shimmer > 0.0f ? 1.0f - D_EXP(-TWO_PI_F * 5500.0f * (1.0f + shimmer) / sr) : r->damp;
     for (int s = 0; s < n; s++) {
         float x[2];
         x[0] = r->pre[0][r->preIdx];
@@ -1719,24 +1770,6 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
         r->pre[0][r->preIdx] = inL[s];
         r->pre[1][r->preIdx] = inR[s];
         if (++r->preIdx >= r->preLen) r->preIdx = 0;
-
-        // shimmer: the last output an octave up (a delay read at twice the speed, two windows
-        // half a cycle apart), its lows taken out, fed back in; rises in octaves as it rings
-        r->sh[r->shW] = r->shPrev;
-        if (shGain > 0.0f) {
-            float p1 = r->shPh, p2 = p1 + 0.5f;
-            if (p2 >= 1.0f) p2 -= 1.0f;
-            float w1 = 1.0f - D_FABS(2.0f * p1 - 1.0f), w2 = 1.0f - D_FABS(2.0f * p2 - 1.0f);
-            float y = rd(r->sh, r->shSize, r->shW, 2.0f + (1.0f - p1) * r->shWin) * w1 +
-                      rd(r->sh, r->shSize, r->shW, 2.0f + (1.0f - p2) * r->shWin) * w2;
-            r->shLp += (y - r->shLp) * 0.03f;
-            y = D_TANH((y - r->shLp) * shGain);
-            x[0] += y;
-            x[1] += y;
-        }
-        r->shPh += r->shInc;
-        if (r->shPh >= 1.0f) r->shPh -= 1.0f;
-        if (++r->shW >= r->shSize) r->shW = 0;
 
         for (int c = 0; c < 2; c++) {
             float y = x[c];
@@ -1763,19 +1796,59 @@ static void reverb_process(Reverb *r, const float *inL, const float *inR, float 
                 len += r->modDepth * D_SIN(r->modPh[i]);
             }
             float v = rd(r->buf[i], r->size[i], r->w[i], len);
-            r->lp[i] += (v - r->lp[i]) * r->damp;
+            r->lp[i] += (v - r->lp[i]) * damp;
             d[i] = r->lp[i];
             sum += d[i];
         }
         sum *= 2.0f / (float)RV_N;
+        float fb[RV_N];
+        for (int i = 0; i < RV_N; i++) fb[i] = (d[i] - sum) * r->g[i];
+
+        float S = 0.0f;
+        if (sa > 0.0f) {
+            // the lines as both outputs hear them, the top cut off, an octave up (two heads half a grain apart,
+            // their windows' powers adding to one, each grain starting a little late at random), the lows cut
+            float mono = 0.0f;
+            for (int i = 0; i < RV_N; i++) mono += SH_SIGN[i] * fb[i];
+            mono *= 0.35355339f;
+            for (int k = 0; k < 2; k++) {
+                float y = B[0] * mono + r->shZ[k][0];
+                r->shZ[k][0] = B[1] * mono - B[3] * y + r->shZ[k][1];
+                r->shZ[k][1] = B[2] * mono - B[4] * y;
+                mono = y;
+            }
+            r->sh[r->shW] = mono;
+            for (int h = 0; h < 2; h++) {
+                float p = r->shPh + 0.5f * (float)h;
+                if (p >= 1.0f) p -= 1.0f;
+                S += rd_h(r->sh, r->shSize, r->shW, 2.0f + r->shJit[h] + (1.0f - p) * r->shWin) * D_SIN(PI_F * p);
+            }
+            r->shHp = r->shHpA * (r->shHp + S - r->shHpIn);
+            r->shHpIn = S;
+            S = r->shHp;
+        } else {
+            r->sh[r->shW] = 0.0f;
+        }
+        r->shPh += r->shInc;
+        for (int h = 0; h < 2; h++) { // a head starts a new grain where its window is at nothing
+            float p = r->shPh + 0.5f * (float)h;
+            if (p >= 1.0f && p - r->shInc < 1.0f) {
+                r->shRng ^= r->shRng << 13;
+                r->shRng ^= r->shRng >> 17;
+                r->shRng ^= r->shRng << 5;
+                r->shJit[h] = jitMax * (float)(r->shRng >> 8) * (1.0f / 16777216.0f);
+            }
+        }
+        if (r->shPh >= 1.0f) r->shPh -= 1.0f;
+        if (++r->shW >= r->shSize) r->shW = 0;
+
         for (int i = 0; i < RV_N; i++) {
-            r->buf[i][r->w[i]] = (d[i] - sum) * r->g[i] + x[i & 1] * 0.5f;
+            r->buf[i][r->w[i]] = fb[i] * keep + sa * SH_SIGN[i] * S + x[i & 1] * 0.5f;
             if (++r->w[i] >= r->size[i]) r->w[i] = 0;
         }
 
         outL[s] = (d[0] - d[2] + d[4] - d[6]) * r->outGain;
         outR[s] = (d[1] - d[3] + d[5] - d[7]) * r->outGain;
-        r->shPrev = 0.5f * (outL[s] + outR[s]);
     }
 }
 
