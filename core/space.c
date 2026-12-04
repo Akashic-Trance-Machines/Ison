@@ -341,7 +341,7 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
             }
             if (s->below) s->swell = 0.0f; // (silent: held at nothing, so a note's first moment does not slip through)
             else if (s->swell < 1.0f) s->swell = fminf(1.0f, s->swell + swellStep);
-            float sg = s->swell * s->swell;
+            float sg = sinf(1.5707963f * s->swell); // heard from the start, full at the swell time (a square curve stayed silent for half of it)
             xl *= sg;
             xr *= sg;
         }
