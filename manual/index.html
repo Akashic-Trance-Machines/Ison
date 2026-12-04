@@ -217,10 +217,15 @@
       <b>VST3</b> (Ableton Live, Bitwig, Reaper, Cubase) and <b>CLAP</b> (Bitwig, Reaper). Its window is the app's
       whole face. Install them into <code>~/Library/Audio/Plug-Ins/Components</code>, <code>…/VST3</code> and
       <code>…/CLAP</code>.</p>
+    <p>The Audio Unit comes a second way too, as an <b>Audio Unit v3</b> inside <b>Ison.app</b>: open the app once and
+      macOS registers it; Logic, GarageBand and MainStage list it as <b>Ison (AUv3)</b>, beside the Audio Unit from
+      <code>Ison.component</code>. It is the same synth with the same window, and a project or a preset saved with one
+      keeps the same sound as with the other. The host runs it in a process of its own.</p>
     <ul>
       <li>Every engine parameter can be automated by the host, and the knobs follow the automation.</li>
       <li>A MIDI note sets the key (its pitch class), so a clip can change key on the beat.</li>
-      <li>The host saves the whole sound with the project: values, LFO routes, the preset's name.</li>
+      <li>The host saves the whole sound with the project: values, LFO routes, the preset's name, the input reverb.</li>
+      <li>The Audio Unit v3 has the app's factory presets in the host's preset menu, and the host's own presets.</li>
       <li>The FM-1 link is off in the plugin unless you switch it on in its Settings.</li>
     </ul>
 
@@ -290,7 +295,8 @@
         a two-window octave-up shifter in its loop, mid/side width and a limiter.</li>
       <li><b>FM-1</b>: 44,117.647 Hz in blocks of 256 frames on the JieLi AC791N; the engine takes 248 KB of RAM.</li>
       <li><b>Mac</b>: macOS 14 or newer, Apple Silicon and Intel. The plugins are a CLAP, with VST3 and AUv2
-        wrappers (clap-wrapper).</li>
+        wrappers (clap-wrapper), and an Audio Unit v3 of their own (an app extension in Ison.app, <code>aumu Isn3
+        AkTM</code>).</li>
     </ul>
 
     <h2 id="credits">Credits and licence</h2>
