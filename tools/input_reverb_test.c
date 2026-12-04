@@ -20,6 +20,7 @@ static void settle(IsonSpace *s)
 
 // the tail of a short burst: how long until it is 60 dB under its loudest (from a 100 ms look every 50 ms)
 static float shimmer;
+static int shift;
 static float rt60(int model, float time)
 {
     IsonSpace *s = space_create(SR, SR);
@@ -29,6 +30,7 @@ static float rt60(int model, float time)
     space_set(s, SP_PREDELAY, 0.0f);
     space_set(s, SP_MOD, 0.2f);
     space_set(s, SP_PARAM, model == SPACE_SHIMMER || model == SPACE_SHIMMER5 ? shimmer : 0.5f);
+    space_set(s, SP_SHIFT, shift);
     settle(s);
     double peak = 0, t60 = -1;
     for (int sec = 0; sec < 30 && t60 < 0; sec++) {
@@ -61,17 +63,24 @@ int main(void)
     }
     printf("the shimmers at SHIMMER 100: the tail keeps its length\n");
     shimmer = 1.0f;
-    for (int m = SPACE_SHIMMER; m <= SPACE_SHIMMER5; m++) {
-        float want = space_time_seconds(m, 0.5f), got = rt60(m, 0.5f);
-        int ok = got > want * 0.6f && got < want * 3.0f;
-        printf("  %-12s want ~%5.1f s, got %5.1f s  %s\n", space_model_name(m), want, got, ok ? "ok" : "FAIL");
-        fails += !ok;
-    }
+    for (int m = SPACE_SHIMMER; m <= SPACE_SHIMMER5; m++)
+        for (shift = 0; shift < SPACE_NUM_SHIFTS; shift++) {
+            float want = space_time_seconds(m, 0.5f), got = rt60(m, 0.5f);
+            int ok = got > want * 0.6f && got < want * 3.0f;
+            printf("  %-12s %-9s want ~%5.1f s, got %5.1f s  %s\n", space_model_name(m), space_shift_name(shift), want, got,
+                   ok ? "ok" : "FAIL");
+            fails += !ok;
+        }
+    shift = 0;
     printf("nothing runs away: 20 s of noise at full TIME, MOD, PARAM, then HOLD for 20 s\n");
     unsigned rng = 1;
-    for (int m = 0; m < SPACE_NUM_MODELS; m++) {
+    for (int run = 0; run < SPACE_NUM_MODELS + 4; run++) {
+        // every model, then the shimmers' other modes (RISE: the one that feeds back)
+        int m = run < SPACE_NUM_MODELS ? run : SPACE_SHIMMER + ((run - SPACE_NUM_MODELS) & 1);
+        int sh = run < SPACE_NUM_MODELS ? 0 : run < SPACE_NUM_MODELS + 2 ? SPACE_SHIFT_RISE : SPACE_SHIFT_UPDOWN;
         IsonSpace *s = space_create(192000, SR);
         space_set(s, SP_MODEL, m);
+        space_set(s, SP_SHIFT, sh);
         space_set(s, SP_TIME, 1);
         space_set(s, SP_MOD, 1);
         space_set(s, SP_PARAM, 1);
@@ -99,7 +108,8 @@ int main(void)
         }
         double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC / 40.0 * 100.0;
         int ok = !bad && top <= 0.901f && last > 1e-3f;   // under the limiter's 0.9, still ringing in HOLD
-        printf("  %-12s peak %.2f, HOLD after 20 s %5.1f dB, %4.1f%% of one core  %s\n", space_model_name(m), top,
+        printf("  %-12s %-9s peak %.2f, HOLD after 20 s %5.1f dB, %4.1f%% of one core  %s\n", space_model_name(m),
+               space_has_shift(m) ? space_shift_name(sh) : "", top,
                20 * log10f(last + 1e-9f), cpu, ok ? "ok" : "FAIL");
         fails += !ok;
         space_destroy(s);
@@ -174,33 +184,59 @@ int main(void)
         fails += !ok;
         space_destroy(s);
     }
-    printf("shimmer: a 440 Hz note's tail, 3 to 4 s later, at 880 Hz (an octave up) against 440 Hz\n");
-    for (int m = SPACE_HALL; m <= SPACE_SHIMMER; m += SPACE_SHIMMER - SPACE_HALL) {
-        IsonSpace *s = space_create(SR, SR);
-        space_set(s, SP_MODEL, m);
-        space_set(s, SP_TIME, 0.6f);
-        space_set(s, SP_MIX, 1.0f);
-        space_set(s, SP_PARAM, 1.0f);
-        settle(s);
-        double g[2] = {0, 0};
-        for (int sec = 0; sec < 4; sec++) {
-            for (int i = 0; i < SR; i++) {
-                il[i] = ir[i] = sec == 0 ? 0.3f * sinf(6.2831853f * 440.0f * i / SR) : 0.0f;
-                ol[i] = orr[i] = 0.0f;
-            }
-            space_process(s, il, ir, ol, orr, SR);
-            if (sec == 3)
-                for (int k = 0; k < 2; k++) {   // Goertzel at 440 and 880 Hz
-                    double w = 6.283185307 * 440.0 * (k + 1) / SR, c = 2 * cos(w), s1 = 0, s2 = 0;
-                    for (int i = 0; i < SR; i++) { double s0 = ol[i] + c * s1 - s2; s2 = s1; s1 = s0; }
-                    g[k] = s1 * s1 + s2 * s2 - c * s1 * s2;
+    printf("shimmer: a 440 Hz note at SHIMMER 100, its tail 1 to 4 s later: each pitch against 440 Hz (+-1.5 %%)\n");
+    {
+        // what each model and mode must make (dB against 440 Hz): > lo, or < hi when it must not be there
+        static const struct { int model, shift; double hz, lo, hi; const char *what; } W[] = {
+            {SPACE_HALL, 0, 880, -999, -20, "no octave"},
+            {SPACE_SHIMMER, SPACE_SHIFT_OCTAVE, 880, 0, 999, "the octave"},
+            {SPACE_SHIMMER, SPACE_SHIFT_OCTAVE, 1760, -999, -15, "no ladder"},
+            {SPACE_SHIMMER, SPACE_SHIFT_RISE, 880, -9, 999, "the octave"},   // (RISE builds up: less in the first seconds)
+            {SPACE_SHIMMER, SPACE_SHIFT_RISE, 1760, -16, 999, "it climbs"},
+            {SPACE_SHIMMER, SPACE_SHIFT_RISE, 7040, -999, -25, "and stops"},
+            {SPACE_SHIMMER, SPACE_SHIFT_UPDOWN, 880, -3, 999, "up"},
+            {SPACE_SHIMMER, SPACE_SHIFT_UPDOWN, 220, -6, 999, "and down"},
+            {SPACE_SHIMMER5, SPACE_SHIFT_OCTAVE, 660, -3, 999, "the fifth"},
+            {SPACE_SHIMMER5, SPACE_SHIFT_OCTAVE, 880, -3, 999, "the octave"},
+            {SPACE_SHIMMER5, SPACE_SHIFT_OCTAVE, 990, -999, -15, "no 5th on 5th"},
+            {SPACE_SHIMMER5, SPACE_SHIFT_RISE, 660, -6, 999, "the fifth"},
+            {SPACE_SHIMMER5, SPACE_SHIFT_RISE, 990, -999, -15, "no 5th on 5th"},
+        };
+        static float tail[2][3 * SR];
+        for (unsigned w = 0; w < sizeof W / sizeof W[0]; w++) {
+            if (w == 0 || W[w].model != W[w - 1].model || W[w].shift != W[w - 1].shift) {
+                IsonSpace *s = space_create(SR, SR);
+                space_set(s, SP_MODEL, W[w].model);
+                space_set(s, SP_SHIFT, W[w].shift);
+                space_set(s, SP_TIME, 0.6f);
+                space_set(s, SP_MIX, 1.0f);
+                space_set(s, SP_PARAM, 1.0f);
+                settle(s);
+                for (int sec = 0; sec < 4; sec++) {
+                    for (int i = 0; i < SR; i++) {
+                        il[i] = ir[i] = sec == 0 ? 0.3f * sinf(6.2831853f * 440.0f * i / SR) : 0.0f;
+                        ol[i] = orr[i] = 0.0f;
+                    }
+                    space_process(s, il, ir, ol, orr, SR);
+                    if (sec > 0)
+                        for (int i = 0; i < SR; i++) tail[0][(sec - 1) * SR + i] = ol[i], tail[1][(sec - 1) * SR + i] = orr[i];
                 }
+                space_destroy(s);
+            }
+            double band[2] = {0, 0}, hz[2] = {440.0, W[w].hz};   // (every 1/3 Hz: the look is 3 s long)
+            for (int k = 0; k < 2; k++)                  // Goertzel over +-1.5 %, both sides
+                for (double f = hz[k] * 0.985; f <= hz[k] * 1.015; f += 1.0 / 3.0)
+                    for (int c = 0; c < 2; c++) {
+                        double om = 6.283185307 * f / SR, cs = 2 * cos(om), s1 = 0, s2 = 0;
+                        for (int i = 0; i < 3 * SR; i++) { double s0 = tail[c][i] + cs * s1 - s2; s2 = s1; s1 = s0; }
+                        band[k] += s1 * s1 + s2 * s2 - cs * s1 * s2;
+                    }
+            double db = 10 * log10(band[1] / (band[0] + 1e-30) + 1e-30);
+            int ok = db > W[w].lo && db < W[w].hi;
+            printf("  %-12s %-9s %5.0f Hz at %+6.1f dB  %-14s %s\n", space_model_name(W[w].model),
+                   W[w].model == SPACE_HALL ? "" : space_shift_name(W[w].shift), W[w].hz, db, W[w].what, ok ? "ok" : "FAIL");
+            fails += !ok;
         }
-        double db = 10 * log10(g[1] / (g[0] + 1e-30) + 1e-30);
-        int ok = m == SPACE_SHIMMER ? db > -3.0 : db < -20.0;
-        printf("  %-12s 880 Hz at %+5.1f dB of 440 Hz  %s\n", space_model_name(m), db, ok ? "ok" : "FAIL");
-        fails += !ok;
-        space_destroy(s);
     }
     printf("levels: a held note comes back from every model and TIME at about -3 dB; a loud one (0.6) makes no overtones\n");
     for (int m = 0; m < SPACE_NUM_MODELS; m++) {
@@ -251,7 +287,7 @@ int main(void)
             h3 = 10 * log10f((float)(g[1] / g[0]) + 1e-20f);
             space_destroy(s);
         }
-        int ok = fabsf(worst + 3.0f) < 3.0f && (h3 < -50.0f || m == SPACE_SHIMMER5); // (a 5th over the octave IS 3x: SHIMMER 5TH makes it)
+        int ok = fabsf(worst + 3.0f) < 3.0f && h3 < -50.0f;
         printf("  %-12s held note at worst %+5.1f dB; loud note's 3rd harmonic %+6.1f dB  %s\n", space_model_name(m), worst,
                h3, ok ? "ok" : "FAIL");
         fails += !ok;

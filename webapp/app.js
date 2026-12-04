@@ -70,17 +70,18 @@ try {
 } catch (_) { loadInto(FACTORY[1], FACTORY[1].name); }
 S.values[DP.POWER] = 0; // (the drone starts when it is asked to)
 // the input fx (core/space.c), kept apart from the drone's presets
-const SP = { ON: 0, GAIN: 1, MODEL: 2, TIME: 3, PREDELAY: 4, COLOR: 5, MOD: 6, MIX: 7, PARAM: 8, HOLD: 9, COUNT: 10 };
+const SP = { ON: 0, GAIN: 1, MODEL: 2, TIME: 3, PREDELAY: 4, COLOR: 5, MOD: 6, MIX: 7, PARAM: 8, HOLD: 9, SHIFT: 10, COUNT: 11 };
 const SP_DEF = (() => { X.space_defaults(tmp); return Array.from(f32(tmp, SP.COUNT)); })();
 const SP_MODELS = [...Array(10)].map((_, i) => cstr(X.space_model_name(i)));
 const SP_PARAMS = [...Array(10)].map((_, i) => cstr(X.space_param_name(i)));
+const SP_SHIFTS = [...Array(3)].map((_, i) => cstr(X.space_shift_name(i)));
 const SP_ABOUT = ["A small room, close around you.", "A concert hall: an even, open tail.",
   "Stone and height: a pause, then a long dark tail.", "A bright, dense plate. LOW CUT keeps the low end clear.",
-  "Each note's tail rises an octave as it rings.", "The tail rises in fifths and octaves.",
+  "Your notes an octave up in the tail. Rise: it climbs as it rings.", "A fifth over your notes, and the octave. Rise: the octave climbs.",
   "A long tail that drifts and wavers. MOD RATE sets how fast.", "The tail blooms slowly after the note.",
   "Each new note swells in from silence, then rings.", "The tail played backwards, rising into the next note."];
 let fx = SP_DEF.slice();
-try { const p = JSON.parse(localStorage.getItem("ison-input-reverb") || "null"); if (p && p.length === SP.COUNT) fx = p; } catch (_) {}
+try { const p = JSON.parse(localStorage.getItem("ison-input-reverb") || "null"); if (p && p.length >= SP.SHIFT && p.length <= SP.COUNT) fx = p.concat(SP_DEF.slice(p.length)); } catch (_) {}
 fx[SP.HOLD] = 0;
 let saveTimer = 0;
 function persist() {
@@ -598,9 +599,9 @@ module("space", "Space · FX", "--fx", display(drawSpace),
 const inHist = [], wetHist = [];
 let mic = null, micDevice = localStorage.getItem("ison-mic") || "";
 function setFx(id, v) {
-  const lo = 0, hi = id === SP.MODEL ? 9 : 1;
+  const lo = 0, hi = id === SP.MODEL ? 9 : id === SP.SHIFT ? 2 : 1;
   v = Math.min(hi, Math.max(lo, v));
-  if (id === SP.MODEL || id === SP.ON || id === SP.HOLD) v = Math.round(v);
+  if (id === SP.MODEL || id === SP.ON || id === SP.HOLD || id === SP.SHIFT) v = Math.round(v);
   fx[id] = v;
   send({ t: "inputfx", id, v });
   try { localStorage.setItem("ison-input-reverb", JSON.stringify(fx)); } catch (_) {}
@@ -708,6 +709,7 @@ function drawInput(g, w, h) {
   const devBtn = el("button", { class: "chip", style: `--c: var(--b)` });
   const problem = el("p", { class: "hint" });
   const models = el("div", { class: "row" });
+  const shifts = el("div", { class: "row" });
   const switches = el("div", { class: "row" });
   const draw = () => {
     micBtn.replaceChildren(el("small", {}, "Mic"), mic ? "On" : "Off");
@@ -717,6 +719,11 @@ function drawInput(g, w, h) {
     const model = Math.round(fx[SP.MODEL]);
     models.replaceChildren(...SP_MODELS.map((n, i) => el("button", { class: "chip" + (i === model ? " on" : ""), style: `--c: var(${c})`,
       onclick: () => setFx(SP.MODEL, i) }, n)));
+    // the shimmer's mode: an octave once, one that climbs, or up and down
+    const shift = Math.round(fx[SP.SHIFT]);
+    shifts.hidden = !X.space_has_shift(model);
+    shifts.replaceChildren(...SP_SHIFTS.map((n, i) => el("button", { class: "chip" + (i === shift ? " on" : ""), style: `--c: var(${c})`,
+      onclick: () => setFx(SP.SHIFT, i) }, n.charAt(0) + n.slice(1).toLowerCase())));
     switches.replaceChildren(
       el("button", { class: "chip" + (fx[SP.ON] > 0.5 ? " on" : ""), style: `--c: var(${c})`, onclick: () => setFx(SP.ON, fx[SP.ON] > 0.5 ? 0 : 1) },
         fx[SP.ON] > 0.5 ? "Reverb on" : "Reverb off"),
@@ -737,7 +744,7 @@ function drawInput(g, w, h) {
   const paramFmt = (v) => { const m = model(); return m <= 2 ? Math.round(60 + 80 * v) + "%" : m === 3 ? hz(20 * Math.pow(50, v)) + " Hz"
     : m === 6 ? (0.1 * Math.pow(70, v)).toFixed(1) + " Hz" : m === 9 ? (0.25 + 1.75 * v).toFixed(1) + " s" : pct(v); };
   module("input", "Input · Reverb", c,
-    el("div", { class: "row" }, micBtn, devBtn), models,
+    el("div", { class: "row" }, micBtn, devBtn), models, shifts,
     display(drawInput),
     deck(fxKnob(SP.GAIN, () => "Gain", (v) => v <= 0.001 ? "off" : (20 * Math.log10(4 * v * v) > 0 ? "+" : "") + Math.round(20 * Math.log10(4 * v * v)) + " dB"),
       fxKnob(SP.PARAM, () => SP_PARAMS[model()], paramFmt),

@@ -208,8 +208,8 @@ struct ReverbModule: View {
         "A concert hall: an even, open tail.",
         "Stone and height: a pause, then a long dark tail.",
         "A bright, dense plate. LOW CUT keeps the low end clear.",
-        "Each note's tail rises an octave as it rings.",
-        "The tail rises in fifths and octaves.",
+        "Your notes an octave up in the tail. RISE: it climbs as it rings.",
+        "A fifth over your notes, and the octave. RISE: the octave climbs.",
         "A long tail that drifts and wavers. MOD RATE sets how fast.",
         "The tail blooms slowly after the note. BLOOM sets how slowly.",
         "Each new note swells in from silence (SWELL sets how slowly), then rings.",
@@ -248,6 +248,7 @@ struct ReverbModule: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(SP.models[model]).font(Theme.label(40, .black)).tracking(3).foregroundColor(on ? tint : Theme.dim)
                     Text(Self.about[min(model, Self.about.count - 1)]).font(Theme.label(13, .semibold)).foregroundColor(Theme.text)
+                    if space_has_shift(Int32(model)) != 0 { ShiftPicker(tint: tint) }
                     Text(on ? (hold ? "HOLD: the tail stays, the input plays on dry" : "") : "REVERB OFF: the input as it is, the tail rings out")
                         .font(Theme.label(11, .heavy)).foregroundColor(hold ? tint : Theme.dim)
                 }
@@ -269,6 +270,28 @@ struct ReverbModule: View {
                 RoundSwitch(label: "HOLD", on: hold, tint: Theme.p.seq) { m.toggleInputFx(SP.hold) }
             }
         }
+    }
+}
+
+/// The shimmer's mode: an octave once, an octave on every pass (it climbs), or an octave up and down.
+struct ShiftPicker: View {
+    @EnvironmentObject var m: SynthModel
+    let tint: Color
+
+    var body: some View {
+        let shift = Int(m.inputFx[SP.shift])
+        HStack(spacing: 6) {
+            ForEach(0..<SP.shifts.count, id: \.self) { i in
+                Button { m.setInputFx(SP.shift, Float(i)) } label: {
+                    Text(SP.shifts[i]).font(Theme.label(10, .heavy)).tracking(0.4)
+                        .foregroundColor(i == shift ? Theme.p.display : Theme.dim)
+                        .padding(.horizontal, 8).frame(height: 20)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(i == shift ? tint : Theme.p.field))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 2)
     }
 }
 

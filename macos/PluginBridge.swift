@@ -128,7 +128,7 @@ extension SynthModel {
         load(p, name: s.name, morph: false)
         set(PID.power, s.values.count == PID.count ? s.values[PID.power] : power)
         if let n = s.voices, n >= 1, n <= Int(DRONE_MAX_LAYERS) { voices = n }
-        if let p = s.inputReverb, p.count == SP.count { for i in 0..<SP.count { setInputFx(i, p[i]) } }
+        if let p = s.inputReverb.flatMap(SP.fill) { for i in 0..<SP.count { setInputFx(i, p[i]) } }
         return true
     }
 }

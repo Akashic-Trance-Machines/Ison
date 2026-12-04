@@ -250,7 +250,13 @@ enum Tab: String, CaseIterable {
 enum SP {
     static let on = Int(SP_ON), gain = Int(SP_GAIN), model = Int(SP_MODEL), time = Int(SP_TIME), predelay = Int(SP_PREDELAY)
     static let color = Int(SP_COLOR), mod = Int(SP_MOD), mix = Int(SP_MIX), param = Int(SP_PARAM), hold = Int(SP_HOLD)
+    static let shift = Int(SP_SHIFT)
     static let count = Int(SP_COUNT)
+    static let shifts = (0..<Int(SPACE_NUM_SHIFTS)).map { String(cString: space_shift_name(Int32($0))) }
+    /// Saved values from before a parameter was added: the new ones at their defaults.
+    static func fill(_ p: [Float]) -> [Float]? {
+        p.count >= Int(SP_SHIFT) && p.count <= count ? p + defaults[p.count...] : nil
+    }
     static let models = (0..<Int(SPACE_NUM_MODELS)).map { String(cString: space_model_name(Int32($0))) }
     static func paramName(_ model: Int) -> String { String(cString: space_param_name(Int32(model))) }
     static let defaults: [Float] = {
@@ -352,7 +358,7 @@ public final class SynthModel: ObservableObject {
         voices = singers
         // the input reverb, as it was left (its own settings, apart from the drone's presets)
         let p = (saved.array(forKey: "inputReverb") as? [Double])?.map(Float.init) ?? SP.defaults
-        inputFx = p.count == SP.count ? p : SP.defaults
+        inputFx = SP.fill(p) ?? SP.defaults
         inputChannel = saved.object(forKey: "inputChannel") as? Int ?? 0
         inputDevice = saved.string(forKey: "inputDevice") ?? ""
         muteWhenLinked = saved.object(forKey: "muteWhenLinked") as? Bool ?? true

@@ -2,7 +2,7 @@
 // Ison's input reverb (ison_space.h): the input through a low cut and a pre-delay, two diffusers a side, then an
 // eight-line feedback delay network (a Hadamard mix, a damping low-pass in every loop, each line's length moving
 // slowly), and a tilt for COLOR at the end. The models change the room's size, its decay range, its diffusion and
-// movement, and add their own stage: an octave (and fifth) shifter in the loop (SHIMMER), long allpasses before it
+// movement, and add their own stage: pitch shifters on the input or in the loop (SHIMMER), long allpasses before it
 // (BLOOM), a swell on each new note (SWELL), the tail played backwards (REVERSE).
 #include "ison_space.h"
 
@@ -21,20 +21,81 @@ typedef struct {
     uint32_t mask, w;
 } Ring;
 
+// (The write position stays an integer: as a float it lost its fractions after 2^24 samples, six minutes, and the
+// moving reads went in steps of 2, then 4, 8 samples: a grainy, ringing tail after a long while.)
 static float ring_read(const Ring *r, float delay) // delay in samples (>= 1), linear between two
 {
-    float pos = (float)r->w - delay;
-    while (pos < 0.0f) pos += (float)(r->mask + 1u);
-    uint32_t i = (uint32_t)pos;
-    float f = pos - (float)i;
-    float a = r->b[i & r->mask], b = r->b[(i + 1u) & r->mask];
+    float fl = floorf(delay), f = delay - fl;
+    uint32_t i = r->w - (uint32_t)fl;
+    float a = r->b[i & r->mask], b = r->b[(i - 1u) & r->mask];
     return a + (b - a) * f;
+}
+static float ring_read_h(const Ring *r, float delay) // delay >= 2: Hermite, between four (cleaner when it moves fast)
+{
+    float fl = floorf(delay), f = delay - fl;
+    uint32_t i = r->w - (uint32_t)fl, k = r->mask;
+    float xm1 = r->b[(i + 1u) & k], x0 = r->b[i & k], x1 = r->b[(i - 1u) & k], x2 = r->b[(i - 2u) & k];
+    float c1 = 0.5f * (x1 - xm1), c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2, c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
 }
 static float ring_tap(const Ring *r, uint32_t delay) { return r->b[(r->w - delay) & r->mask]; }
 static void ring_push(Ring *r, float x)
 {
     r->b[r->w & r->mask] = x;
     r->w++;
+}
+
+// a two-pole low-pass (Butterworth)
+typedef struct { float b0, b1, b2, a1, a2; } BqC;
+typedef struct { float z1, z2; } Bq;
+static BqC lowpass(float hz, float sr)
+{
+    float w = TWO_PI * hz / sr, c = cosf(w), al = sinf(w) * 0.70710678f, a0 = 1.0f + al;
+    BqC k = {(1.0f - c) * 0.5f / a0, (1.0f - c) / a0, (1.0f - c) * 0.5f / a0, -2.0f * c / a0, (1.0f - al) / a0};
+    return k;
+}
+static float bq(const BqC *k, Bq *z, float x)
+{
+    float y = k->b0 * x + z->z1;
+    z->z1 = k->b1 * x - k->a1 * y + z->z2;
+    z->z2 = k->b2 * x - k->a2 * y;
+    return y;
+}
+
+static float rnd(uint32_t *r) // 0..1
+{
+    *r ^= *r << 13;
+    *r ^= *r >> 17;
+    *r ^= *r << 5;
+    return (float)(*r >> 8) / 16777216.0f;
+}
+
+// A pitch shifter's voice: two read heads half a grain apart, each sweeping its delay over a grain (shrinking: up,
+// growing: down) under a half-sine window, so their powers add to one. Each grain starts a little later or earlier at
+// random (up to a quarter grain): no fixed grain rate to hear, less metal.
+typedef struct { float p[2], jit[2]; } Voice;
+#define GRAIN_MS 90.0f
+#define SHIFT_RING_MS (GRAIN_MS * 1.25f + 10.0f)
+static float shift_voice(const Ring *r, Voice *v, float ratio, float grain, uint32_t *rng)
+{
+    const float step = (1.0f - ratio) / grain;
+    float y = 0.0f;
+    for (int h = 0; h < 2; h++) {
+        float p = v->p[h] + step;
+        if (p < 0.0f || p >= 1.0f) { // (a new grain: its window is at nothing here)
+            p -= floorf(p);
+            v->jit[h] = 0.25f * grain * rnd(rng);
+        }
+        v->p[h] = p;
+        y += ring_read_h(r, 3.0f + v->jit[h] + p * grain) * sinf(3.14159265f * p);
+    }
+    return y;
+}
+static void voice_init(Voice *v)
+{
+    v->p[0] = 0.0f;
+    v->p[1] = 0.5f;
+    v->jit[0] = v->jit[1] = 0.0f;
 }
 
 struct IsonSpace {
@@ -50,13 +111,21 @@ struct IsonSpace {
     Ring bloom[2][NAP];
     Ring line[NL];
     float lp[NL], modPh[NL];
-    Ring sh;
-    float shD[2][2];    // two pitch shifters (an octave, a fifth), two heads each: their delays
+    // SHIMMER: RISE's shifter on each line of the loop (high cut before it, low cut after); the other modes' shifters
+    // on the input (an octave up, down, a fifth: up to three voices a side)
+    Ring shR[NL];
+    Bq shLp[NL][2];
+    float shHp[NL], shHpIn[NL];
+    Voice shV[NL];
+    Ring inSh[2];
+    Bq inLp[2][2];
+    Voice inV[2][3];
+    int shift;          // the shimmer's mode playing now (its shifters are emptied on a change)
+    uint32_t rng;
     Ring rv[2];
     float rvPh;
     float envFast, envMid, swell;
     int below, refractory;
-    float shLp1, shLp2, shHp, shHpIn;
     float tiltL, tiltR;
     float inPeak, wetPeak;
     float hold;         // 0..1: HOLD faded in
@@ -67,21 +136,22 @@ static const char *const MODEL_N[SPACE_NUM_MODELS] = {"ROOM", "HALL", "CHURCH", 
                                                       "ETHEREAL", "BLOOM", "SWELL", "REVERSE"};
 static const char *const PARAM_N[SPACE_NUM_MODELS] = {"SIZE", "SIZE", "SIZE", "LOW CUT", "SHIMMER", "SHIMMER",
                                                       "MOD RATE", "BLOOM", "SENSITIVITY", "LENGTH"};
+static const char *const SHIFT_N[SPACE_NUM_SHIFTS] = {"OCTAVE", "RISE", "UP + DOWN"};
 // each model: its room's size, its tail's range (seconds, TIME 0 .. 1), diffusion, movement, an extra pre-delay (ms)
+// (PLATE's diffusion at 0.78 rang at 8.4 kHz in the tail, ROOM's short lines with little movement left a row of small
+// rings: measured, 0.70 and 0.8 bring both down to a hall's)
 static const float SIZE_[SPACE_NUM_MODELS] = {0.35f, 0.85f, 1.45f, 0.6f, 1.0f, 1.0f, 1.1f, 1.0f, 0.9f, 0.8f};
 static const float T_LO[SPACE_NUM_MODELS] = {0.3f, 1.0f, 3.0f, 0.8f, 3.0f, 3.0f, 5.0f, 4.0f, 1.0f, 0.5f};
 static const float T_HI[SPACE_NUM_MODELS] = {2.5f, 8.0f, 16.0f, 8.0f, 20.0f, 20.0f, 18.0f, 14.0f, 6.0f, 4.0f};
-static const float DIFF[SPACE_NUM_MODELS] = {0.62f, 0.7f, 0.72f, 0.78f, 0.7f, 0.7f, 0.75f, 0.7f, 0.7f, 0.65f};
-static const float MOVE[SPACE_NUM_MODELS] = {0.4f, 0.7f, 0.8f, 0.6f, 1.0f, 1.0f, 2.2f, 1.2f, 0.8f, 0.7f};
+static const float DIFF[SPACE_NUM_MODELS] = {0.62f, 0.7f, 0.72f, 0.70f, 0.7f, 0.7f, 0.75f, 0.7f, 0.7f, 0.65f};
+static const float MOVE[SPACE_NUM_MODELS] = {0.8f, 0.7f, 0.8f, 0.6f, 1.0f, 1.0f, 2.2f, 1.2f, 0.8f, 0.7f};
 static const float PRE_MS[SPACE_NUM_MODELS] = {0.0f, 8.0f, 35.0f, 0.0f, 10.0f, 10.0f, 15.0f, 0.0f, 0.0f, 0.0f};
 
-// the shimmer's pattern over the lines: one both outputs hear (+,-,+,- would cancel in their taps)
-static const float SH_SIGN[NL] = {1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f};
 // how loud a held note comes back from each model at TIME 0 and TIME 1 (dB, measured), so that every model and TIME
 // gives it back about 3 dB under the note: a long tail builds up, and without this a loud flute pushed the sum over
 // full scale
-static const float HELD_DB0[SPACE_NUM_MODELS] = {-3.5f, -0.9f, -1.5f, -2.3f, 3.5f, 3.7f, 2.8f, 2.1f, -2.0f, -5.6f};
-static const float HELD_DB1[SPACE_NUM_MODELS] = {1.9f, 8.0f, 4.1f, 5.9f, 9.9f, 9.9f, 7.1f, 6.1f, 4.1f, -0.3f};
+static const float HELD_DB0[SPACE_NUM_MODELS] = {-3.5f, -0.9f, -1.5f, -1.9f, 2.5f, 2.7f, 2.8f, 2.1f, -2.0f, -5.6f};
+static const float HELD_DB1[SPACE_NUM_MODELS] = {1.9f, 8.0f, 4.1f, 8.9f, 8.9f, 8.9f, 7.1f, 6.1f, 4.1f, -0.3f};
 static const float LINE_MS[NL] = {31.3f, 37.9f, 41.3f, 47.1f, 53.9f, 61.7f, 67.3f, 79.1f};
 static const float AP_MS[2][NAP] = {{4.77f, 3.59f, 12.73f, 9.31f}, {4.31f, 3.83f, 11.97f, 9.83f}};
 static const float BLOOM_MS[2][NAP] = {{89.3f, 131.7f, 173.1f, 211.9f}, {97.1f, 127.3f, 181.9f, 205.3f}};
@@ -89,13 +159,15 @@ static const float BLOOM_MS[2][NAP] = {{89.3f, 131.7f, 173.1f, 211.9f}, {97.1f, 
 
 const char *space_model_name(int m) { return m >= 0 && m < SPACE_NUM_MODELS ? MODEL_N[m] : "?"; }
 const char *space_param_name(int m) { return m >= 0 && m < SPACE_NUM_MODELS ? PARAM_N[m] : "?"; }
+const char *space_shift_name(int k) { return k >= 0 && k < SPACE_NUM_SHIFTS ? SHIFT_N[k] : "?"; }
+int space_has_shift(int m) { return m == SPACE_SHIMMER || m == SPACE_SHIMMER5; }
 
 void space_range(int id, float *lo, float *hi)
 {
     *lo = 0.0f;
-    *hi = id == SP_MODEL ? (float)(SPACE_NUM_MODELS - 1) : 1.0f;
+    *hi = id == SP_MODEL ? (float)(SPACE_NUM_MODELS - 1) : id == SP_SHIFT ? (float)(SPACE_NUM_SHIFTS - 1) : 1.0f;
 }
-int space_stepped(int id) { return id == SP_ON || id == SP_MODEL || id == SP_HOLD; }
+int space_stepped(int id) { return id == SP_ON || id == SP_MODEL || id == SP_HOLD || id == SP_SHIFT; }
 
 void space_defaults(float *v)
 {
@@ -106,6 +178,7 @@ void space_defaults(float *v)
     v[SP_MOD] = 0.35f;
     v[SP_MIX] = 0.4f;
     v[SP_HOLD] = 0.0f;
+    v[SP_SHIFT] = (float)SPACE_SHIFT_OCTAVE;
 }
 
 float space_time_seconds(int m, float t)
@@ -135,10 +208,26 @@ static int ring_alloc(Ring *r, float samples)
     return r->b != 0;
 }
 
+static void shifters_clear(IsonSpace *s)
+{
+    for (int i = 0; i < NL; i++) {
+        memset(s->shR[i].b, 0, (s->shR[i].mask + 1u) * sizeof(float));
+        memset(s->shLp[i], 0, sizeof s->shLp[i]);
+        s->shHp[i] = s->shHpIn[i] = 0.0f;
+        voice_init(&s->shV[i]);
+    }
+    for (int c = 0; c < 2; c++) {
+        memset(s->inSh[c].b, 0, (s->inSh[c].mask + 1u) * sizeof(float));
+        memset(s->inLp[c], 0, sizeof s->inLp[c]);
+        for (int k = 0; k < 3; k++) voice_init(&s->inV[c][k]);
+    }
+}
+
 void space_clear(IsonSpace *s)
 {
-    Ring *all[] = {&s->pre[0], &s->pre[1], &s->sh, &s->rv[0], &s->rv[1]};
+    Ring *all[] = {&s->pre[0], &s->pre[1], &s->rv[0], &s->rv[1]};
     for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) memset(all[i]->b, 0, (all[i]->mask + 1u) * sizeof(float));
+    shifters_clear(s);
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < NAP; k++) {
             memset(s->ap[c][k].b, 0, (s->ap[c][k].mask + 1u) * sizeof(float));
@@ -150,7 +239,6 @@ void space_clear(IsonSpace *s)
     }
     s->hpL = s->hpR = s->hpIn[0] = s->hpIn[1] = 0.0f;
     s->tiltL = s->tiltR = 0.0f;
-    s->shLp1 = s->shLp2 = s->shHp = s->shHpIn = 0.0f;
 }
 
 void space_set_rate(IsonSpace *s, float rate)
@@ -171,6 +259,7 @@ IsonSpace *space_create(float maxRate, float rate)
     for (int c = 0; c < 2; c++) {
         ok &= ring_alloc(&s->pre[c], 560.0f * ms);
         ok &= ring_alloc(&s->rv[c], 4100.0f * ms);
+        ok &= ring_alloc(&s->inSh[c], SHIFT_RING_MS * ms);
         for (int k = 0; k < NAP; k++) {
             ok &= ring_alloc(&s->ap[c][k], AP_MS[c][k] * sqrtf(MAX_SCALE) * ms);
             ok &= ring_alloc(&s->bloom[c][k], BLOOM_MS[c][k] * 1.5f * ms);
@@ -178,9 +267,9 @@ IsonSpace *space_create(float maxRate, float rate)
     }
     for (int i = 0; i < NL; i++) {
         ok &= ring_alloc(&s->line[i], (LINE_MS[i] * MAX_SCALE + 8.0f) * ms);
+        ok &= ring_alloc(&s->shR[i], SHIFT_RING_MS * ms);
         s->modPh[i] = (float)i / NL;
     }
-    ok &= ring_alloc(&s->sh, 260.0f * ms);
     if (!ok) {
         space_destroy(s);
         return 0;
@@ -189,10 +278,9 @@ IsonSpace *space_create(float maxRate, float rate)
     s->model = (int)s->p[SP_MODEL];
     s->fade = 1.0f;
     s->lim = 1.0f;
-    for (int k = 0; k < 2; k++) {
-        s->shD[k][0] = 0.0f;
-        s->shD[k][1] = 0.5f;
-    }
+    s->rng = 0x9E3779B9u;
+    s->shift = (int)s->p[SP_SHIFT];
+    shifters_clear(s);
     return s;
 }
 
@@ -202,13 +290,16 @@ void space_destroy(IsonSpace *s)
     for (int c = 0; c < 2; c++) {
         free(s->pre[c].b);
         free(s->rv[c].b);
+        free(s->inSh[c].b);
         for (int k = 0; k < NAP; k++) {
             free(s->ap[c][k].b);
             free(s->bloom[c][k].b);
         }
     }
-    for (int i = 0; i < NL; i++) free(s->line[i].b);
-    free(s->sh.b);
+    for (int i = 0; i < NL; i++) {
+        free(s->line[i].b);
+        free(s->shR[i].b);
+    }
     free(s);
 }
 
@@ -256,10 +347,36 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
     float scale = SIZE_[m];
     if (m <= SPACE_CHURCH) scale *= 0.6f + 0.8f * param; // ROOM, HALL, CHURCH: SIZE
     const float rt = space_time_seconds(m, s->p[SP_TIME]);
-    // SHIMMER: the share of each pass round the room that goes up an octave, so that at 100 the tail climbs about
+    // SHIMMER, its mode: a change empties the shifters (no old sound coming back shifted)
+    const int shim = space_has_shift(m), shift = (int)s->p[SP_SHIFT];
+    if (shift != s->shift) {
+        s->shift = shift;
+        shifters_clear(s);
+    }
+    // RISE: the share of each pass round the room that goes up an octave, so that at 100 the tail climbs about
     // several octaves over its length (TIME): a pass lasts the lines' mean length
     const float passT = 52.0f * scale / 1000.0f;
-    const float shAmt = (m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? sqrtf(fminf(0.5f, param * 8.0f * passT / rt)) : 0.0f;
+    const float shAmt = shim && shift == SPACE_SHIFT_RISE ? sqrtf(fminf(0.5f, param * 8.0f * passT / rt)) : 0.0f;
+    // the voices on the input, each side a few cents off the other (a choir's shine, not one sharp tone): their
+    // ratios and levels (powers adding to one), and how much of the input they take (SHIMMER)
+    const float detune[2] = {6.0f, -6.0f};
+    float vCents[3] = {0}, vGain[3] = {0};
+    int nv = 0;
+    if (shim) {
+        const int five = m == SPACE_SHIMMER5;
+        if (five) { vCents[nv] = 702.0f; vGain[nv++] = 1.0f; }
+        if (shift != SPACE_SHIFT_RISE) { vCents[nv] = 1200.0f; vGain[nv++] = 1.0f; }
+        if (shift == SPACE_SHIFT_UPDOWN) { vCents[nv] = -1200.0f; vGain[nv++] = 0.8f; }
+        float pw = 0.0f;
+        for (int k = 0; k < nv; k++) pw += vGain[k] * vGain[k];
+        for (int k = 0; k < nv; k++) vGain[k] /= sqrtf(pw);
+    }
+    float vRatio[2][3];
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < nv; k++) vRatio[c][k] = powf(2.0f, (vCents[k] + detune[c]) / 1200.0f);
+    const float inAmt = nv ? (m == SPACE_SHIMMER5 && shift == SPACE_SHIFT_RISE ? 0.7f : 0.95f) * param : 0.0f;
+    const float inKeep = sqrtf(1.0f - inAmt * inAmt);
+    const float riseRatio[2] = {powf(2.0f, 1206.0f / 1200.0f), powf(2.0f, 1194.0f / 1200.0f)};
     const float diff = DIFF[m];
     // the lines, their feedback (RT60) and their damping (COLOR: 1.5 .. 24 kHz)
     float len[NL], g[NL];
@@ -268,7 +385,9 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         g[i] = powf(10.0f, -3.0f * (len[i] / sr) / rt);
     }
     const float color = s->p[SP_COLOR];
-    const float dampHz = 1500.0f * powf(2.0f, color * 4.0f) * ((m == SPACE_SHIMMER || m == SPACE_SHIMMER5) ? 1.0f + param : 1.0f);
+    // (RISE: a little brighter at full SHIMMER, else the climbing tail dies in the damping; the high cut before its
+    // shifter is what stops the climb)
+    const float dampHz = 1500.0f * powf(2.0f, color * 4.0f) * (shAmt > 0.0f ? 1.0f + 0.5f * param : 1.0f);
     float damp = 1.0f - expf(-TWO_PI * dampHz / sr);
     // movement: depth up to 2.5 ms (ETHEREAL twice that); rate 0.2 .. 1.2 Hz (ETHEREAL: its MOD RATE, 0.1 .. 7 Hz)
     const float depth = s->p[SP_MOD] * 2.5f * ms * (m == SPACE_ETHEREAL ? 2.0f : 1.0f) * MOVE[m] / 1.0f;
@@ -284,10 +403,13 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
             blD[c][k] = (uint32_t)(BLOOM_MS[c][k] * (0.5f + param) * ms) + 1u;
         }
     const float bloomG = 0.45f + 0.35f * param;
-    // shimmer: how much of the tail comes back an octave (and a fifth) up
-    const float shLpA = 1.0f - expf(-TWO_PI * 0.2f * sr / sr);   // (a fifth of the rate: an octave up stays under half of it)
+    // shimmer: the grain; RISE's high cut in the loop (COLOR: 1.8 .. 7.2 kHz, 24 dB an octave: each pass loses the top,
+    // so the climb stops after an octave or two instead of ringing on up) and its low cut; the input's high cut (an
+    // octave up of anything above a quarter of the rate would fold back down)
+    const float grain = GRAIN_MS * ms;
+    const BqC riseLp = lowpass(fminf(1800.0f * powf(4.0f, color), 0.2f * sr), sr);
+    const BqC inLp = lowpass(fminf(9000.0f, 0.2f * sr), sr);
     const float shHpA = expf(-TWO_PI * 180.0f / sr);
-    const float shW = 120.0f * ms;
     // tilt (COLOR) on the reverb: -10 .. +10 dB around 900 Hz
     const float tilt = (color - 0.5f) * 2.0f;
     const float gHi = powf(10.0f, tilt * 0.5f), gLo = powf(10.0f, -tilt * 0.5f);
@@ -358,6 +480,13 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
         ring_push(&s->pre[1], s->hpR * feed);
         float v[2] = {ring_tap(&s->pre[0], preD), ring_tap(&s->pre[1], preD)};
         for (int c = 0; c < 2; c++) {
+            if (nv) { // SHIMMER on the input: the voices take SHIMMER's share of it, once
+                float x = bq(&inLp, &s->inLp[c][1], bq(&inLp, &s->inLp[c][0], v[c]));
+                ring_push(&s->inSh[c], x);
+                float y = 0.0f;
+                for (int k = 0; k < nv; k++) y += vGain[k] * shift_voice(&s->inSh[c], &s->inV[c][k], vRatio[c][k], grain, &s->rng);
+                v[c] = v[c] * inKeep + y * inAmt;
+            }
             for (int k = 0; k < NAP; k++) v[c] = allpass(&s->ap[c][k], v[c], apD[c][k], diff);
             if (m == SPACE_BLOOM)
                 for (int k = 0; k < NAP; k++) v[c] = allpass(&s->bloom[c][k], v[c], blD[c][k], bloomG);
@@ -382,41 +511,29 @@ void space_process(IsonSpace *s, const float *inL, const float *inR, float *outL
                     f[j] = x + y;
                     f[j + h] = x - y;
                 }
-        // SHIMMER: on each pass round the room a share of the tail goes up an octave (and a fifth): the feedback is
-        // split, sqrt(1 - a^2) of it as it was and a of it shifted, so every pass keeps its energy (times the room's
-        // own decay) and the tail keeps its length; it rises, it never runs away. Low-passed before the shifter (an
-        // octave up of what lies above a quarter of the rate would fold back down), high-passed after.
+        // RISE: on each pass round the room a share of each line goes up an octave (its own shifter, the lines a few
+        // cents apart): the feedback is split, sqrt(1 - a^2) of it as it was and a of it shifted, so every pass keeps
+        // its energy (times the room's own decay) and the tail keeps its length; it rises, it never runs away. The
+        // high cut before the shifter takes the top off on each pass, the low cut after keeps the lows clean.
         const float norm = 0.35355339f; // 1 / sqrt(8)
-        float fb[NL];
-        for (int i = 0; i < NL; i++) fb[i] = f[i] * norm;
-        const float sa = shAmt * (1.0f - holdG); // (HOLD keeps the tail as it is: no more octaves)
-        float S = 0.0f;
-        if (shAmt > 0.0f) {
-            float mono = 0.0f;
-            for (int i = 0; i < NL; i++) mono += SH_SIGN[i] * fb[i];
-            mono *= 0.35355339f;
-            s->shLp1 += (mono - s->shLp1) * shLpA;
-            s->shLp2 += (s->shLp1 - s->shLp2) * shLpA;
-            ring_push(&s->sh, s->shLp2);
-            int nsh = m == SPACE_SHIMMER5 ? 2 : 1;
-            for (int k = 0; k < nsh; k++) {
-                float ratio = k == 0 ? 2.0f : 1.4983f;
-                for (int h = 0; h < 2; h++) {
-                    float *d = &s->shD[k][h];
-                    *d -= (ratio - 1.0f) / shW;
-                    if (*d < 0.0f) *d += 1.0f;
-                    S += ring_read(&s->sh, 2.0f + *d * shW) * sinf(3.14159265f * *d); // (two heads, sin and cos: their powers add to one)
-                }
-            }
-            if (nsh == 2) S *= 0.7071f;
-            s->shHp = shHpA * (s->shHp + S - s->shHpIn);
-            s->shHpIn = S;
-            S = s->shHp;
+        float fb[NL], S[NL];
+        for (int i = 0; i < NL; i++) {
+            fb[i] = f[i] * norm;
+            S[i] = 0.0f;
         }
+        const float sa = shAmt * (1.0f - holdG); // (HOLD keeps the tail as it is: no more octaves)
+        if (shAmt > 0.0f)
+            for (int i = 0; i < NL; i++) {
+                ring_push(&s->shR[i], bq(&riseLp, &s->shLp[i][1], bq(&riseLp, &s->shLp[i][0], fb[i])));
+                float y = shift_voice(&s->shR[i], &s->shV[i], riseRatio[i & 1], grain, &s->rng);
+                s->shHp[i] = shHpA * (s->shHp[i] + y - s->shHpIn[i]);
+                s->shHpIn[i] = y;
+                S[i] = s->shHp[i];
+            }
         const float keep = sqrtf(1.0f - sa * sa);
         for (int i = 0; i < NL; i++) {
             float inj = (i < NL / 2 ? v[0] : v[1]) * ((i & 1) ? -0.5f : 0.5f);
-            ring_push(&s->line[i], fb[i] * keep + sa * SH_SIGN[i] * S + inj);
+            ring_push(&s->line[i], fb[i] * keep + sa * S[i] + inj);
         }
         float wl = o[0] - o[2] + o[4] - o[6] + 0.5f * (o[1] + o[7]);
         float wr = o[1] - o[3] + o[5] - o[7] + 0.5f * (o[2] + o[6]);
