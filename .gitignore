@@ -6,6 +6,6 @@ fm1/build/
 *.wav
 plugin/deps/
 plugin/build/
-site/
+/site/
 .claude/
 Drone synth.pdf
