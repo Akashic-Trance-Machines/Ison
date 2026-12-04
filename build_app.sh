@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "Ison.app" into ./build (works with only the Command Line Tools).
+# Builds "Ison.app" into ./build, with the Audio Unit v3 inside it (works with only the Command Line Tools).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -20,6 +20,14 @@ if [ ! -f build/AppIcon.icns ]; then
     rm -rf "$ICONSET"
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# the Audio Unit v3 (plugin/auv3): an app extension inside the app, which macOS registers when the app is opened.
+# It runs in the app sandbox, as macOS asks of an Audio Unit extension (signed ad hoc, like the app).
+APPEX="$APP/Contents/PlugIns/IsonAU.appex"
+mkdir -p "$APPEX/Contents/MacOS"
+cp "$(dirname "$BIN")/IsonAU" "$APPEX/Contents/MacOS/IsonAU"
+cp plugin/auv3/Info.plist "$APPEX/Contents/Info.plist"
+codesign --force --sign - --entitlements plugin/auv3/IsonAU.entitlements "$APPEX" >/dev/null
 
 # the FM-1 installer (FM1Flasher.swift): fm1-base's web installer scripts (MPL-2.0) and the newest Ison release package
 # (fm1-base: tools/build.py ../fm1 --release X.Y), when there is one
@@ -50,5 +58,5 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - "$APP" >/dev/null
-echo "Built: $(pwd)/$APP"
+codesign --force --sign - "$APP" >/dev/null   # (not --deep: the extension keeps its own entitlements)
+echo "Built: $(pwd)/$APP (with the Audio Unit v3, aumu Isn3 AkTM)"

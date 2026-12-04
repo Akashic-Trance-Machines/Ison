@@ -2,8 +2,8 @@ import AppKit
 import DroneDSP
 import SwiftUI
 
-// The plugin's Swift side (plugin/clap/ison_clap.c calls these): its model, its window, its saved state, and the
-// names of its parameters. All of it on the main thread, as CLAP asks of these calls.
+// The plugins' Swift side (plugin/clap/ison_clap.c and plugin/auv3 call these): a plugin's model, its window, its
+// saved state, and the names of its parameters. All of it on the main thread, as CLAP asks of these calls.
 
 /// A plugin instance's model, for the plugin's engine. setMuted(plugin, 1/0): the output silent or not.
 @_cdecl("ison_model_new")
@@ -73,6 +73,14 @@ public func isonStateSave(_ model: UnsafeMutableRawPointer, _ out: UnsafeMutable
 @_cdecl("ison_state_load")
 public func isonStateLoad(_ model: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer, _ n: Int) -> Int32 {
     modelOf(model).setState(Data(bytes: bytes, count: n)) ? 1 : 0
+}
+
+/// A factory preset (core/drone_presets.c) chosen in the host (the AUv3's factory presets), at once.
+@_cdecl("ison_preset_load")
+public func isonPresetLoad(_ model: UnsafeMutableRawPointer, _ index: Int32) {
+    let i = Int(index)
+    guard i >= 0, i < Presets.all.count else { return }
+    modelOf(model).load(Presets.all[i].make(), name: Presets.all[i].name, morph: false)
 }
 
 private func put(_ s: String, _ buf: UnsafeMutablePointer<CChar>, _ n: UInt32) {
