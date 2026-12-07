@@ -13,7 +13,7 @@ The *ison* is the note the choir holds under Byzantine chant. Ison started from 
   - **WIDTH**: mid/side width of the whole sound.
   - **SHIMMER**: on every pass round the reverb a share of the tail goes an octave up (the split keeps its energy), so it climbs as it rings, up to two octaves: a high cut before the shifter stops it there.
 - **Master**: an 8-line FDN reverb with shimmer, volume and a limiter.
-- **Three LFOs** (sine, breath, shruti, random), each with its own routes to any knob. A matrix lists every route.
+- **Three LFOs** (sine, breath, shruti, drift, random), each with its own routes to any knob. A matrix lists every route.
 - **Changes move**: when a chord, octave, key, sequencer step or wave changes, each oscillator in turn hands its old note to a "ghost". The ghost fades out while the oscillator fades in with the new note, each at its own moment within the GLIDE time. There is no dip to silence. A preset change moves every setting to its new place over the glide time.
 - **Breathing** (Choir B): each singer sings a phrase, lets go (the note sags a little), breathes in silently, and comes in again from just below the note.
   - Each singer starts at its own place in its cycle, and each phrase has its own length. A conductor lets only a share of the singers breathe at once, so the choir never caves in.

@@ -365,6 +365,7 @@ struct DroneEngine {
     float vowelTime, vowelTimeLeft;
     int smInit;
     float lfoPhase[NLFO], lfoVal[NLFO], driftA[NLFO], driftB[NLFO];
+    float rndFrom[NLFO], rndHi[NLFO], rndLo[NLFO], rndMid[NLFO]; // RANDOM: this cycle's start, top, bottom, when the top is
     uint32_t rng;
     int maxLayers;
     // sequencer
@@ -767,7 +768,12 @@ static void init_audio(DroneEngine *e, float sr)
     memset(a.p, 0, a.size);
 
     e->smInit = 0;
-    for (int l = 0; l < NLFO; l++) e->lfoPhase[l] = e->lfoVal[l] = e->driftA[l] = e->driftB[l] = 0.0f;
+    for (int l = 0; l < NLFO; l++) {
+        e->lfoPhase[l] = e->lfoVal[l] = e->driftA[l] = e->driftB[l] = 0.0f;
+        e->rndFrom[l] = e->rndLo[l] = 0.0f;
+        e->rndHi[l] = 0.7f;
+        e->rndMid[l] = 0.5f;
+    }
     e->masterPrev = 0.0f;
     e->power = 0.0f;
     e->dcX[0] = e->dcX[1] = e->dcY[0] = e->dcY[1] = 0.0f;
@@ -1124,12 +1130,24 @@ static void lfo_tick(DroneEngine *e, float dt)
             e->lfoPhase[l] -= D_FLOOR(e->lfoPhase[l]);
             e->driftA[l] = e->driftB[l];
             e->driftB[l] = frands(&e->rng);
+            // RANDOM's next cycle: from where this one ended (its bottom) up to a top, down to a bottom, each at
+            // least a third of the way out, the top somewhere in its middle
+            e->rndFrom[l] = e->rndLo[l];
+            e->rndHi[l] = 0.35f + 0.65f * frand(&e->rng);
+            e->rndLo[l] = -0.35f - 0.65f * frand(&e->rng);
+            e->rndMid[l] = 0.3f + 0.4f * frand(&e->rng);
         }
         float ph = e->lfoPhase[l];
         int shape = d_round(e->p[LFO_IDS[l][0]]);
-        if (shape == 3) { // random: smooth steps
+        if (shape == 3) { // drift: one smooth step a cycle, to a new place anywhere (now and then hardly a step)
             float u = 0.5f - 0.5f * D_COS(PI_F * ph);
             e->lfoVal[l] = lerpf(e->driftA[l], e->driftB[l], u);
+        } else if (shape == 4) { // random: a top and a bottom every cycle, at random heights and times
+            float m = e->rndMid[l];
+            if (ph < m)
+                e->lfoVal[l] = lerpf(e->rndFrom[l], e->rndHi[l], 0.5f - 0.5f * D_COS(PI_F * ph / m));
+            else
+                e->lfoVal[l] = lerpf(e->rndHi[l], e->rndLo[l], 0.5f - 0.5f * D_COS(PI_F * (ph - m) / (1.0f - m)));
         } else {
             e->lfoVal[l] = drone_lfo_shape(shape, ph);
         }

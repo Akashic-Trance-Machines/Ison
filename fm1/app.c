@@ -47,7 +47,7 @@ static const char *const CHORD_N[DRONE_NUM_CHORDS] = {"UNISON", "OCTAVE", "FIFTH
                                                       "NINTH", "QUARTAL"};
 static const char *const WAVE_N[DRONE_NUM_WAVES] = {"CLASSIC", "ORGAN", "VOX", "REED", "GLASS"};
 static const char *const VOWEL_N[DRONE_NUM_VOWELS] = {"A", "E", "I", "O", "U", "EU", "UU", "AW", "M"};
-static const char *const LFO_N[DRONE_NUM_LFO_SHAPES] = {"SINE", "BREATH", "SHRUTI", "RANDOM"};
+static const char *const LFO_N[DRONE_NUM_LFO_SHAPES] = {"SINE", "BREATH", "SHRUTI", "DRIFT", "RANDOM"};
 
 /* ------------------------------------------------------------------ text --- */
 static void tcat(char *d, const char *s)
@@ -1587,10 +1587,10 @@ static void pic_lfo(void)
     char t[24];
     cv_rect(8, 50, 224, 1, K_LINE);
     for (i = 0; i < 96; i++) {
-        float s = shape == 3 ? lfo_trace[L][i] : drone_lfo_shape(shape, (float)i / 95.0f);
+        float s = shape >= DRONE_LFO_RANDOM_FIRST ? lfo_trace[L][i] : drone_lfo_shape(shape, (float)i / 95.0f);
         x = 10 + i * 220 / 95;
         y = 50 - (int32_t)(s * d * 38.0f);
-        if (i && !(shape == 3 && (float)i / 95.0f > ph && (float)i / 95.0f < ph + 0.06f))
+        if (i && !(shape >= DRONE_LFO_RANDOM_FIRST && (float)i / 95.0f > ph && (float)i / 95.0f < ph + 0.06f))
             cv_line(px, py, x, y, LFO_COL[L]);
         px = x;
         py = y;

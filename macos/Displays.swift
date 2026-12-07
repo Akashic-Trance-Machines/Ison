@@ -304,7 +304,7 @@ struct LFOGraph: View {
                 for i in 0...120 {
                     let ph = Float(i) / 120
                     var v: Float
-                    if shape == 3 {
+                    if shape >= Int(DRONE_LFO_RANDOM_FIRST) { // (random: the trace of what it did)
                         let b = min(i * LFOTrace.bins / 120, LFOTrace.bins - 1)
                         v = trace.values[b]
                         let ahead = ph - phase
@@ -318,7 +318,7 @@ struct LFOGraph: View {
                 }
                 area.addLine(to: pt(1, 0))
                 area.closeSubpath()
-                if shape != 3 { ctx.fill(area, with: .color(tint.opacity(0.16))) }
+                if shape < Int(DRONE_LFO_RANDOM_FIRST) { ctx.fill(area, with: .color(tint.opacity(0.16))) }
                 ctx.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
                 let x = pt(phase, 0).x
                 ctx.fill(Path(CGRect(x: x, y: 4, width: 1, height: size.height - 8)), with: .color(Theme.p.line))

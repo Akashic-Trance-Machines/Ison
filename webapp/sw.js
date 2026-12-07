@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Ison in the browser, offline too: the page, its engine and its fonts kept after the first visit. A new version (the
 // name below) replaces them; until it is fetched, the kept one plays.
-const CACHE = "ison-web-8";
+const CACHE = "ison-web-9";
 const FILES = ["./", "index.html", "app.css", "app.js", "worklet.js", "ison.wasm", "manifest.webmanifest", "icon-192.png",
   "icon-512.png", "../fonts/fonts.css", "../fonts/Barlow-400.woff2", "../fonts/Barlow-600.woff2",
   "../fonts/BarlowSemiCondensed-600.woff2", "../fonts/BarlowSemiCondensed-700.woff2"];

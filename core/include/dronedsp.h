@@ -17,7 +17,8 @@ extern "C" {
 #define DRONE_NUM_CHORDS 13
 #define DRONE_NUM_WAVES 5
 #define DRONE_NUM_VOWELS 9
-#define DRONE_NUM_LFO_SHAPES 4
+#define DRONE_NUM_LFO_SHAPES 5
+#define DRONE_LFO_RANDOM_FIRST 3  // shapes from here on are random: no fixed shape to draw (drone_lfo_shape gives 0)
 #define DRONE_NUM_LFOS 3
 #ifndef DRONE_MAX_LAYERS
 #define DRONE_MAX_LAYERS 24     // swarm layers (singers) per chord tone the engine can play; the FM-1 builds with 6
@@ -31,7 +32,7 @@ extern "C" {
 enum {
     DP_KEY = 0,     // 0..11  (C..B)
     DP_SCALE,       // 0..DRONE_NUM_SCALES-1
-    DP_LFO_SHAPE,   // LFO 1: 0 sine, 1 breath, 2 shruti, 3 random
+    DP_LFO_SHAPE,   // LFO 1: 0 sine, 1 breath, 2 shruti, 3 drift, 4 random
     DP_LFO_SPEED,   // LFO 1: 0..1
     DP_LFO_DEPTH,   // LFO 1: 0..1
     DP_REVERB,      // 0..1
@@ -163,7 +164,7 @@ float drone_get_lfo(const DroneEngine *e);             // LFO 1 now, -1..1 (befo
 float drone_get_lfo_phase(const DroneEngine *e);       // LFO 1's phase, 0..1
 float drone_get_lfo_n(const DroneEngine *e, int lfo);  // LFO 0..2 now
 float drone_get_lfo_phase_n(const DroneEngine *e, int lfo);
-float drone_lfo_shape(int shape, float phase);         // a deterministic shape (3, random, returns 0)
+float drone_lfo_shape(int shape, float phase);         // a deterministic shape (3 and 4, random, return 0)
 int drone_lfo_param(int lfo, int which);               // the id of LFO lfo's shape (0), speed (1), depth (2)
 float drone_get_peak(DroneEngine *e);                  // output peak since the last call
 // One cycle of a voice's current wavetable at a position (0..1), n samples.

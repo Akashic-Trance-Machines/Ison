@@ -67,7 +67,7 @@ enum Names {
     static let waves = ["Classic", "Organ", "Vox", "Reed", "Glass"]
     static let vowels = ["A", "E", "I", "O", "U", "Ø", "Y", "Ɔ", "M"]
     static let vowelWords = ["ah", "eh", "ee", "oh", "oo", "eu", "uu", "aw", "hum"]
-    static let lfoShapes = ["Sine", "Breath", "Shruti", "Random"]
+    static let lfoShapes = ["Sine", "Breath", "Shruti", "Drift", "Random"]
     static let romans = ["I", "II", "III", "IV", "V", "VI", "VII"]
 
     static func idx(_ list: [String], _ v: Float) -> String {
