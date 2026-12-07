@@ -138,7 +138,7 @@ M-VAVE's own firmware can be put back the same way, with fm1-base's web installe
 | HOME | Key, scale, preset, and the notes both swarms play. Knobs: CHORD A, CHORD B, VOWEL MIX, REVERB. |
 | EDIT | Voice A. Press again for voice B. SELECT steps through the pages: PITCH, OSC and FILTER; voice B also has VOWEL and VOICE (vowel on/off, lows, size, BREATHE). |
 | ENV | Goes straight to voice B's VOWEL page. |
-| LFO | LFO 1; press again for LFO 2 and LFO 3. Its knobs are shape, speed, depth and motion. To route the LFO shown, hold LFO and turn any knob: the knob turns how far that LFO moves it. SELECT opens BREATHE (phrase, variety, inhale, at once), then MATRIX: K1 is the route, K2 its LFO, K3 where it goes, K4 how much (0 removes it). The last row makes a new route. |
+| LFO | The LFO section's five tabs: LFO 1, LFO 2, LFO 3, BREATHE (phrase, variety, inhale, at once) and MATRIX. Press LFO again, or turn SELECT, to go along them. An LFO's knobs are shape, speed, depth and motion. To route the LFO shown, hold LFO and turn any knob: the knob turns how far that LFO moves it. In MATRIX, K1 is the route, K2 its LFO, K3 where it goes, K4 how much (0 removes it); the last row makes a new route. |
 | SEQ | The chord sequencer. STEPS: K1 the step (or ALGORITHM), K2 its chord degree, K3 its octave, K4 the length. Press SEQ again for TIME: run, BPM, beats per step, and which voices follow. |
 | REC | Starts and stops the sequencer. |
 | FX | Chorus A, chorus B, reverb and decay. Press FX again, or turn SELECT, for SPACE: STEREO A, STEREO B, SHIMMER and WIDTH, with a map of where each oscillator sits. |

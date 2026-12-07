@@ -255,6 +255,38 @@ int main(void)
     tap(B_LFO);
     expect("sec", 2);
 
+    printf("LFO's five tabs (LFO 1, 2, 3, BREATHE, MATRIX): LFO again and SELECT both walk all of them\n");
+    expect("lfo", 0);
+    expect("lfopage", 0);
+    tap(B_LFO);                          /* LFO 2, LFO 3, BREATHE, MATRIX, LFO 1 */
+    expect("lfo", 1);
+    tap(B_LFO);
+    expect("lfo", 2);
+    tap(B_LFO);
+    expect("lfopage", 1);
+    tap(B_LFO);
+    expect("lfopage", 2);
+    tap(B_LFO);
+    expect("lfopage", 0);
+    expect("lfo", 0);
+    turn(EN_SELECT, -1);                 /* back round: MATRIX */
+    expect("lfopage", 2);
+    turn(EN_SELECT, 1);                  /* on round: LFO 1 */
+    expect("lfopage", 0);
+    expect("lfo", 0);
+    turn(EN_SELECT, 2);                  /* LFO 3 */
+    expect("lfo", 2);
+    expect("lfopage", 0);
+    turn(EN_SELECT, 1);                  /* BREATHE, still LFO 3's (the one a held LFO assigns) */
+    expect("lfopage", 1);
+    expect("lfo", 2);
+    turn(EN_SELECT, 1);
+    tap(B_HOME);                         /* LFO from elsewhere: the LFO shown, not MATRIX */
+    tap(B_LFO);
+    expect("sec", 2);
+    expect("lfopage", 0);
+    expect("lfo", 2);
+
     printf("keys: the drone's key\n");
     keys = 1u << 9;                      /* F3 + 9 = D4 */
     run(48);

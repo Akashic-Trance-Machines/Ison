@@ -726,6 +726,21 @@ static uint16_t param_colour(int id)
 
 static void redraw_all(void) { ui.top = ui.disp = ui.deck = 1; }
 
+/* The LFO section's tabs, one row as the screen shows them: LFO 1, 2, 3 (ui.lfo, page 0), BREATHE, MATRIX (pages 1,
+ * 2). LFO again and SELECT both walk it (they walked the LFOs and the pages apart: two of the five tabs each). */
+#define LFO_TABS (DRONE_NUM_LFOS + 2)
+static int lfo_tab(void) { return ui.lfopage ? DRONE_NUM_LFOS - 1 + ui.lfopage : ui.lfo; }
+static void lfo_tab_set(int t)
+{
+    t = (t % LFO_TABS + LFO_TABS) % LFO_TABS;
+    if (t < DRONE_NUM_LFOS) {
+        ui.lfo = t;
+        ui.lfopage = 0;
+    } else {
+        ui.lfopage = t - DRONE_NUM_LFOS + 1;   /* (ui.lfo stays: the LFO a held LFO button assigns) */
+    }
+}
+
 void app_say(const char *a, const char *b)
 {
     char t[48];
@@ -1069,11 +1084,14 @@ static void input(void)
         ui.deck = ui.top = 1;
     }
     if (released >> B_LFO & 1u) {
-        if (!ui.lfo_used) {               /* LFO again: the next LFO; from MATRIX, back to the LFO */
-            if (ui.sec == SEC_LFO && !ui.lfopage)
-                ui.lfo = (ui.lfo + 1) % DRONE_NUM_LFOS;
-            ui.lfopage = 0;
-            go(SEC_LFO);
+        if (!ui.lfo_used) {               /* LFO opens the LFO shown; again: the next tab (as SELECT turns) */
+            if (ui.sec == SEC_LFO) {
+                lfo_tab_set(lfo_tab() + 1);
+                redraw_all();
+            } else {
+                ui.lfopage = 0;
+                go(SEC_LFO);
+            }
         }
         ui.lfo_down = 0;
         ui.deck = ui.top = 1;
@@ -1160,7 +1178,7 @@ static void input(void)
                 ui.fxpage = ((ui.fxpage + (int)e) % 2 + 2) % 2;
                 redraw_all();
             } else if (ui.sec == SEC_LFO) {
-                ui.lfopage = ((ui.lfopage + (int)e) % 3 + 3) % 3;
+                lfo_tab_set(lfo_tab() + (int)e);
                 redraw_all();
             } else if (ui.sec == SEC_SEQ) {
                 ui.seqpage = ((ui.seqpage + (int)e) % 2 + 2) % 2;
@@ -1324,8 +1342,8 @@ static void draw_top(void)
         static const char *const NAMES[5] = {"PITCH", "OSC", "FILTER", "VOWEL", "VOICE"};
         pills(NAMES, voice_pages(ui.part), ui.vpage[ui.part], c);
     } else if (ui.sec == SEC_LFO) {
-        static const char *const NAMES[5] = {"LFO1", "LFO2", "LFO3", "BREATHE", "MATRIX"};
-        pills(NAMES, 5, ui.lfopage ? 2 + ui.lfopage : ui.lfo, c);
+        static const char *const NAMES[LFO_TABS] = {"LFO1", "LFO2", "LFO3", "BREATHE", "MATRIX"};
+        pills(NAMES, LFO_TABS, lfo_tab(), c);
     } else if (ui.sec == SEC_SEQ) {
         static const char *const NAMES[2] = {"STEPS", "TIME"};
         pills(NAMES, 2, ui.seqpage, c);
