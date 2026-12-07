@@ -121,8 +121,8 @@ Run these from `fm1-base/`. The device build uses JieLi's toolchain, which runs 
 sh tools/setup_toolchain.sh --only jieli,ac79-sdk
 python3 tools/build.py ../fm1 --host        # the host simulator: fm1/build/host/ison_host
 ../fm1/build/host/ison_host ../fm1/tests/screens.txt ../fm1/build/host   # every page, with checks and screenshots
-python3 tools/build.py ../fm1 --release 1.1 # the firmware package: fm1/build/ison-1.1.fwsc
-python3 tools/fm1_install.py ../fm1/build/ison-1.1.fwsc
+python3 tools/build.py ../fm1 --release 1.2 # the firmware package: fm1/build/ison-1.2.fwsc
+python3 tools/fm1_install.py ../fm1/build/ison-1.2.fwsc
 ```
 
 The last build used 151 of 581 KB of flash, 45 of 96 KB of `.data`/`.bss`, and 316 of 336 KB of the RAM pool. On the FM-1 each voice has 8 ghosts (`DRONE_GHOSTS`); on the Mac it has 16.
