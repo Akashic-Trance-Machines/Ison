@@ -44,7 +44,7 @@
       <li><a href="#fm1">The FM-1</a></li>
       <li><a href="#link">The app and the FM-1 together</a></li>
       <li><a href="#tech">Technical details</a></li>
-      <li><a href="#credits">Credits and licence</a></li>
+      <li><a href="#credits">Credits and sources</a></li>
     </ol>
   </aside>
 
@@ -66,12 +66,19 @@
       There is never a gap.</p>
 
     <h2 id="screen">The screen</h2>
-    <p>The top bar holds three tabs (<b>VOICES</b>, <b>MATRIX</b>, <b>SEQUENCER</b>), the preset, the <b>FM-1</b>
+    <p>The top bar holds four tabs (<b>VOICES</b>, <b>MATRIX</b>, <b>SEQUENCER</b>, <b>INPUT</b>), the preset, the <b>FM-1</b>
       badge and the Mac's own sound switch, the theme, Settings, <b>ON</b>, the volume and the meter.</p>
     <p>VOICES shows four modules: <span style="color:var(--a)">Swarm A</span>, <span style="color:var(--b)">Choir
       B</span>, Vowel and Space. Each module has a display above (what you hear) and a deck of knobs below. The
       LFOs and the key and chords stay at the bottom on every tab. The sun and moon switch between the dark theme
       (warm grey) and the light one (desert).</p>
+
+    <figure class="only-dark"><img src="../img/ison-dark.webp" width="2348" height="1532" loading="lazy"
+      alt="The VOICES tab: Swarm A, Choir B, Vowel and Space above, the LFOs and the key below">
+      <figcaption>The VOICES tab.</figcaption></figure>
+    <figure class="only-light"><img src="../img/ison-light.webp" width="2348" height="1532" loading="lazy"
+      alt="The VOICES tab: Swarm A, Choir B, Vowel and Space above, the LFOs and the key below">
+      <figcaption>The VOICES tab.</figcaption></figure>
 
     <h2 id="voices">Swarm A and Choir B</h2>
     <p>Both voices play the same chord tones with the same kind of oscillators. A is a continuous swarm; B is a
@@ -165,6 +172,13 @@
       <b>BPM</b>, the beats per step and the length, and switch it on. Each voice follows it (its SEQ switch) or
       holds the root. Each chord fades in singer by singer over the glide time, and the breathing goes on through it.</p>
 
+    <figure class="only-dark"><img src="../img/ison-seq-dark.webp" width="2348" height="1532" loading="lazy"
+      alt="The SEQUENCER tab: time, which voice follows, patterns, and eight steps with the second one playing">
+      <figcaption>The SEQUENCER tab, on its second step.</figcaption></figure>
+    <figure class="only-light"><img src="../img/ison-seq-light.webp" width="2348" height="1532" loading="lazy"
+      alt="The SEQUENCER tab: time, which voice follows, patterns, and eight steps with the second one playing">
+      <figcaption>The SEQUENCER tab, on its second step.</figcaption></figure>
+
     <h2 id="input">Input and its reverb</h2>
     <p>Play a flute, sing or play any instrument into Ison, and it sounds over the drone through a reverb of
       its own. The <b>INPUT</b> tab holds it, in the Mac app and the plugins; in the browser it is the
@@ -200,6 +214,13 @@
       <tr><td>REVERB ON</td><td>The reverb on or off: off, the input plays as it is and the tail rings out.</td></tr>
       <tr><td>HOLD</td><td>Holds the tail for ever and lets the input go of it: play over your own frozen chord.</td></tr>
     </table>
+
+    <figure class="only-dark"><img src="../img/ison-input-dark.webp" width="2348" height="1532" loading="lazy"
+      alt="The INPUT tab: the input's level on the left, the input reverb with its ten models on the right">
+      <figcaption>The INPUT tab, with the Shimmer model.</figcaption></figure>
+    <figure class="only-light"><img src="../img/ison-input-light.webp" width="2348" height="1532" loading="lazy"
+      alt="The INPUT tab: the input's level on the left, the input reverb with its ten models on the right">
+      <figcaption>The INPUT tab, with the Shimmer model.</figcaption></figure>
 
     <h2 id="presets">Presets</h2>
     <p>The factory presets: Init, Monks in a Cave, Overtone Singer, Shruti Box, Glass Choir, Kaval D Hijaz and
@@ -301,21 +322,78 @@
         AkTM</code>).</li>
     </ul>
 
-    <h2 id="credits">Credits and licence</h2>
+    <h2 id="credits">Credits and sources</h2>
     <p>Ison is by Akashic Trance Machines, free and open source under the <a
       href="https://github.com/Akashic-Trance-Machines/Ison/blob/main/LICENSE">Mozilla Public License 2.0</a>.</p>
     <table>
-      <tr><th>From</th><th>By</th><th>What it gave</th></tr>
-      <tr><td><a href="https://github.com/charlesvestal/fm1-base">fm1-base</a></td><td>Charles Vestal and contributors</td>
-        <td>The FM-1 platform, the installer, the simulator and the browser emulator (MPL-2.0)</td></tr>
+      <tr><th>Who</th><th>Role</th><th>What</th></tr>
+      <tr><td>Toon Nelissen</td><td>Creator, ideas</td>
+        <td>The idea and the design of the two-voice drone synth, what it should do and how it should sound</td></tr>
+      <tr><td><a href="https://claude.com/product/claude-code">Claude Code</a></td><td>Coder</td>
+        <td>Anthropic's coding agent: wrote the code, from Toon's design and directions</td></tr>
+    </table>
+
+    <h3 id="built-with">Code Ison is built with</h3>
+    <table>
+      <tr><th>Code</th><th>By</th><th>What it does in Ison</th></tr>
+      <tr><td><a href="https://github.com/charlesvestal/fm1-base">fm1-base</a></td><td>Charles Vestal and <a href="https://github.com/charlesvestal/fm1-base/blob/main/CREDITS.md">others</a></td>
+        <td>The FM-1 platform, the installer (in the Mac app too), the simulator and the browser emulator (MPL-2.0)</td></tr>
       <tr><td><a href="https://github.com/hugelton/felucca-bsp">felucca-bsp</a>, Felucca</td><td>Leo Kuroshita, Hügelton Instruments</td>
         <td>The FM-1's board support (MPL-2.0)</td></tr>
-      <tr><td><a href="https://github.com/free-audio/clap">CLAP</a>, <a href="https://github.com/free-audio/clap-wrapper">clap-wrapper</a></td>
-        <td>free-audio</td><td>The plugin format and its VST3 / AU wrappers (MIT)</td></tr>
-      <tr><td><a href="https://github.com/steinbergmedia/vst3sdk">VST3 SDK</a></td><td>Steinberg</td><td>VST3 (MIT)</td></tr>
-      <tr><td><a href="https://github.com/apple/AudioUnitSDK">AudioUnitSDK</a></td><td>Apple</td><td>Audio Units (Apache-2.0)</td></tr>
-      <tr><td><a href="https://ubdsp.com/vowel-blender">Vowel Blender</a></td><td>ubdsp</td><td>The sound that started it: monks, recreated</td></tr>
-      <tr><td>Barlow</td><td>Jeremy Tribby</td><td>The typeface of the FM-1's screen and this site (SIL OFL)</td></tr>
+      <tr><td><a href="https://github.com/free-audio/clap">CLAP</a>, <a href="https://github.com/free-audio/clap-wrapper">clap-wrapper</a></td><td>free-audio</td>
+        <td>The plugin format and its VST3 and AU wrappers (MIT)</td></tr>
+      <tr><td><a href="https://github.com/steinbergmedia/vst3sdk">VST3 SDK</a></td><td>Steinberg</td>
+        <td>VST3 (MIT)</td></tr>
+      <tr><td><a href="https://github.com/apple/AudioUnitSDK">AudioUnitSDK</a></td><td>Apple</td>
+        <td>Audio Units (Apache-2.0)</td></tr>
+      <tr><td><a href="https://tribby.com/fonts/barlow/">Barlow</a></td><td>Jeremy Tribby</td>
+        <td>The typeface of the FM-1's screen and this site (SIL OFL)</td></tr>
+    </table>
+
+    <h3 id="formulas">Formulas and numbers in Ison's own code</h3>
+    <p>Ison's engine is written from scratch in C, with these published formulas and tables in it.</p>
+    <table>
+      <tr><th>Source</th><th>By</th><th>Where it is in Ison</th></tr>
+      <tr><td><a href="https://csound.com/docs/manual/MiscFormants.html">Formant values</a></td><td>The Csound manual</td>
+        <td>The vowels A, E, I, O and U: the bass voice's five formants, their levels and bandwidths</td></tr>
+      <tr><td><a href="https://cytomic.com/files/dsp/SvfLinearTrapOptimised2.pdf">Linear trapezoidal SVF</a></td><td>Andrew Simper, Cytomic</td>
+        <td>The filter behind the vowels and the low-passes</td></tr>
+      <tr><td><a href="https://ccrma.stanford.edu/~dattorro/EffectDesignPart1.pdf">Effect Design, part 1</a></td><td>Jon Dattorro, 1997</td>
+        <td>The four diffuser lengths in front of both reverbs (4.77, 3.6, 12.73 and 9.31 ms)</td></tr>
+      <tr><td><a href="https://ccrma.stanford.edu/~jos/pasp/FDN_Reverberation.html">Feedback delay networks</a></td><td>Jean-Marc Jot and Antoine Chaigne, 1991; in Julius O. Smith's book</td>
+        <td>Both reverbs: eight delay lines mixed into each other, each with its own decay</td></tr>
+      <tr><td><a href="https://ccrma.stanford.edu/~jos/pasp/Schroeder_Allpass_Sections.html">Allpass diffusers</a></td><td>Manfred Schroeder, 1960s; in Julius O. Smith's book</td>
+        <td>The diffusers of both reverbs, and the input reverb's Bloom</td></tr>
+      <tr><td><a href="https://www.jstatsoft.org/article/view/v008i14">Xorshift</a></td><td>George Marsaglia, 2003</td>
+        <td>The random numbers behind drift, flutter, breathing and the random LFOs</td></tr>
+    </table>
+
+    <h3 id="knowledge">Ideas and knowledge</h3>
+    <p>What was read, watched or played with, and what Ison learned from it. No code from these is in Ison.</p>
+    <table>
+      <tr><th>Source</th><th>By</th><th>What it gave</th></tr>
+      <tr><td><a href="https://www.youtube.com/watch?v=a1FPoOtrEQk">Vowel synthesis blew my mind</a></td><td>Andrew Huang</td>
+        <td>The part on recreating monks: the sound Ison was looking for</td></tr>
+      <tr><td><a href="https://ubdsp.com/vowel-blender">Vowel Blender</a></td><td>UB DSP</td>
+        <td>The plugin in that video: moving between two vowels</td></tr>
+      <tr><td><a href="https://xferrecords.com/products/serum-2">Serum 2</a></td><td>Xfer Records</td>
+        <td>The Mac app's layout: tabs, dark displays over lighter knobs, LFOs dragged onto a knob</td></tr>
+      <tr><td><a href="https://shrub.audio/">Shrub</a></td><td>Xfer Records</td>
+        <td>The style of the FM-1's screen: pills, a picture, four knobs</td></tr>
+      <tr><td>X-SPACE</td><td>IK Multimedia</td>
+        <td>The input reverb: what it should feel like, and models such as Shimmer, Bloom and Swell</td></tr>
+      <tr><td><a href="https://valhalladsp.com/2010/05/11/enolanois-shimmer-sound-how-it-is-made/">How the Eno/Lanois shimmer is made</a></td><td>Sean Costello, Valhalla DSP</td>
+        <td>A shimmer that climbs needs a high cut inside its loop; random grains sound less metallic</td></tr>
+      <tr><td><a href="https://www.strymon.net/manuals/BigSky_MX_UserManual_RevB.pdf">BigSky MX manual</a></td><td>Strymon</td>
+        <td>A shimmer that shifts once, beside one that climbs: the modes OCTAVE and RISE</td></tr>
+      <tr><td><a href="https://downloads.eventideaudio.com/Product+Manuals/H9AlgorithmGuide+V12.pdf">H9 algorithm guide</a></td><td>Eventide</td>
+        <td>Two octaves a few cents apart instead of one sharp one</td></tr>
+      <tr><td><a href="https://github.com/mqtthiqs/parasites">Clouds Parasites</a> (Oliverb)</td><td>Matthias Puech, after Émilie Gillet's Clouds</td>
+        <td>Read as an example: a pitch shifter inside the reverb's own delay lines</td></tr>
+      <tr><td><a href="https://dafx.de/paper-archive/details/tLDBzbMbZN8aoERSiwvSpg">Shimmer Reverberation with Nonlinear Feedback Delay Networks</a></td><td>G. Dal Santo, X. Pi, K. Prawda, S. Schlecht, V. Välimäki, DAFx 2026</td>
+        <td>A shifter on each line, and windows that keep the energy level</td></tr>
+      <tr><td><a href="https://evanyerburgh.github.io/niagara-drift/">Niagara Drift</a></td><td>Evan Yerburgh</td>
+        <td>The example for this site</td></tr>
     </table>
     <p>M-VAVE and FM-1 are trademarks of their owners. Ison is not made or endorsed by M-VAVE. You install firmware
       at your own risk; the installer can put M-VAVE's own firmware back.</p>
@@ -324,7 +402,8 @@
 
 <footer>
   <div class="wrap"><p>Ison · MPL-2.0 · <a href="https://github.com/Akashic-Trance-Machines/Ison">Source on GitHub</a>
-    · <a href="https://github.com/Akashic-Trance-Machines/Ison/issues">Questions and bugs</a></p></div>
+    · <a href="https://github.com/Akashic-Trance-Machines/Ison/issues">Questions and bugs</a>
+    · Created by Toon Nelissen, coded by Claude Code</p></div>
 </footer>
 <script>
 function flip() {
