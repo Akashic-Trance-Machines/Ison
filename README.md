@@ -186,6 +186,10 @@ clang -O1 -fsanitize=address,undefined -std=c99 -DDRONE_NO_LIBM -DDRONE_NO_MALLO
   tools/fm1_smoke.c core/dronedsp.c core/drone_presets.c -o /tmp/fm1_smoke && /tmp/fm1_smoke
 ```
 
+## Credits
+
+Created by **Toon Nelissen**: the idea and the design. Coded by [Claude Code](https://claude.com/product/claude-code), Anthropic's coding agent, from Toon's design and directions. The code Ison is built with, the published formulas and tables in its engine, and the ideas it learned from are listed in the manual: [credits and sources](https://akashic-trance-machines.github.io/Ison/manual/#credits).
+
 ## Licence
 
 Ison is free and open source under the Mozilla Public License 2.0 (`LICENSE`). fm1-base and felucca-bsp are MPL-2.0 too; the CLAP SDK, clap-wrapper and the VST3 SDK are MIT, Apple's AudioUnitSDK is Apache-2.0. M-VAVE and FM-1 are trademarks of their owners; Ison is not made or endorsed by M-VAVE.

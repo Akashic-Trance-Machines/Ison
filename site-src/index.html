@@ -36,9 +36,9 @@
       <a class="btn" href="app/"><b>Play in the browser</b><small>on your phone too, nothing to install</small></a>
       <a class="btn" href="manual/"><b>The manual</b><small>every knob, every page</small></a>
     </div>
-    <figure class="shot only-dark"><img src="img/ison-dark.png" width="1174" height="766"
+    <figure class="shot only-dark"><img src="img/ison-dark.webp" width="2348" height="1532"
       alt="Ison on the Mac, dark theme: Swarm A, Choir B, Vowel and Space modules above, the LFOs and the key and chords below"></figure>
-    <figure class="shot only-light"><img src="img/ison-light.png" width="1174" height="766"
+    <figure class="shot only-light"><img src="img/ison-light.webp" width="2348" height="1532"
       alt="Ison on the Mac, light (desert) theme: the same modules in sand and teal"></figure>
   </section>
 
@@ -49,7 +49,7 @@
         (classic, organ, vox, reed, glass) that drift and flutter. A 24 dB low-pass, drive and chorus.</p></div>
       <div class="card b"><h3>Choir B</h3><p>The same oscillators as singers, sung through banks of formant filters
         that blend two vowels (A E I O U, EU, UU, AW, M). Each singer breathes: a phrase, a silent breath, in again.</p></div>
-      <div class="card l"><h3>Three LFOs</h3><p>Sine, breath, shruti and random shapes, each routed to any knob.
+      <div class="card l"><h3>Three LFOs</h3><p>Sine, breath, shruti, drift and random shapes, each routed to any knob.
         Drag an LFO's dot onto a knob; the matrix lists every route.</p></div>
       <div class="card s"><h3>Chords that walk</h3><p>A chord sequencer moves through the key's degrees (I IV V vi
         and more), at a tempo, an octave up or down per step. Every change crossfades singer by singer.</p></div>
@@ -60,13 +60,29 @@
     </div>
   </section>
 
+  <section id="input">
+    <h2>Your flute over the drone</h2>
+    <p>Plug in a microphone and play or sing over the drone, through a reverb of its own: ten models, from a small room
+      to a church, a shimmer that adds your notes an octave up, a swell and a tail played backwards. <b>HOLD</b> keeps
+      a tail ringing while you play on. In the Mac app, the plugins and the browser; the FM-1 has no audio input.</p>
+    <figure class="shot only-dark"><img src="img/ison-input-dark.webp" width="2348" height="1532" loading="lazy"
+      alt="The INPUT tab: the input's level and its reverb's on the left, the input reverb on the right with its ten models, here Shimmer, and its knobs"></figure>
+    <figure class="shot only-light"><img src="img/ison-input-light.webp" width="2348" height="1532" loading="lazy"
+      alt="The INPUT tab: the input's level and its reverb's on the left, the input reverb on the right with its ten models, here Shimmer, and its knobs"></figure>
+  </section>
+
   <section id="web">
     <h2>Play it in the browser</h2>
     <p>The whole synth runs in your browser, on a phone too: the same engine as the Mac app, every module, the
       presets, the LFO routes and the sequencer. On a phone, swipe between the modules; add it to your home screen
       and it opens like an app, and keeps working offline.</p>
     <div class="btns">
-      <a class="btn go" href="app/"><b>Open Ison in the browser</b><small>tap Start, then put on headphones</small></a>
+      <a class="btn go" href="app/"><b>Open Ison in the browser</b><small>put on headphones, then tap Start</small></a>
+    </div>
+    <div class="phones">
+      <img src="img/web-choir.webp" width="780" height="1520" loading="lazy" alt="Ison on a phone: the Choir B page, its wave and its knobs">
+      <img src="img/web-vowel.webp" width="780" height="1520" loading="lazy" alt="Ison on a phone: the Vowel page, the formant curve between O and A">
+      <img src="img/web-key.webp" width="780" height="1520" loading="lazy" alt="Ison on a phone: the Key page, D Dorian, with the scale's notes lit">
     </div>
   </section>
 
@@ -125,14 +141,26 @@
     <p><a href="manual/">The manual</a> has the rest: every module, the FM-1's panel, the plugins and the link between
       the app and the FM-1.</p>
   </section>
+
+  <section id="who">
+    <h2>Who made it</h2>
+    <div class="cards">
+      <div class="card a"><h3>Toon Nelissen</h3><p><b>Creator.</b> The idea and the design: a drone synth of two voices,
+        first drawn by hand, what it should do, and how it should sound under a flute.</p></div>
+      <div class="card b"><h3>Claude Code</h3><p><b>Coder.</b> Anthropic's coding agent wrote the code, from Toon's
+        design and directions: the engine, the apps, the plugins, the firmware and this site.</p></div>
+      <div class="card l"><h3>And many others</h3><p>Ison stands on other people's code, formulas and ideas. They are
+        listed, with what each one gave, in <a href="manual/#credits">sources and knowledge</a>.</p></div>
+    </div>
+  </section>
 </div>
 </main>
 
 <footer>
   <div class="wrap">
-    <p>Ison is free and open source (MPL-2.0), by Akashic Trance Machines.
+    <p>Ison is free and open source (MPL-2.0), by Akashic Trance Machines. Created by Toon Nelissen, coded by Claude Code.
       <a href="https://github.com/Akashic-Trance-Machines/Ison">Source on GitHub</a> ·
-      <a href="manual/#credits">Credits</a> · <a href="https://thefirmwarehub.com/">The Firmware Hub</a></p>
+      <a href="manual/#credits">Credits and sources</a> · <a href="https://thefirmwarehub.com/">The Firmware Hub</a></p>
     <p>The FM-1 firmware is built on fm1-base and felucca-bsp, from Felucca by Leo Kuroshita (Hügelton Instruments).
       M-VAVE and FM-1 are trademarks of their owners; Ison is not made or endorsed by M-VAVE. You install firmware at
       your own risk; the installer can put M-VAVE's own firmware back.</p>
